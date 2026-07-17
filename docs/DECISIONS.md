@@ -1,0 +1,87 @@
+# DECISIONS — `usphere-feedback-controller`
+
+Append-only. Each entry: decision · context · alternatives · rationale · date. Assumptions and gate
+outcomes land here too.
+
+---
+
+## Gate log
+- **2026-07-17 — GATE 0 (scope) SIGNED OFF** by Lucas. `docs/SCOPE.md` accepted.
+- **2026-07-17 — GATE 1 (interface freeze):** contracts in `docs/INTERFACES.md` frozen for parallel
+  work. Changing any is a gate.
+- **2026-07-17 — GATE 2 (plan + workspace review): PENDING.** Workspace authored under delegated
+  approval (author asleep, instructed to ready everything for the Claude Code handoff). Downstream
+  sessions may start Batch 0; execution-time gates remain in force.
+
+---
+
+## D1 — Board: STEMlab 65-16 TI (×2)
+**Context:** brief said "65-16"; the framework baseline is the 125-14. **Alternatives:** 125-14
+(14-bit, sync-verified), SDRlab 122-16 (16-bit but AC-coupled + no clock sync). **Rationale:** the
+65-16 TI is 16-bit (resolution win), **DC-coupled** (required for ~100 Hz CoM), Zynq-7020 (headroom),
+and supports clock+trigger sync over S1/S2. Costs: 62.5 MS/s ADC ≠ 125 MHz fabric/DAC (→ D-port), and
+a 7010→7020 / SATA→S1-S2 retarget. SDRlab rejected (AC-coupled, no clock sync).
+
+## D2 — New repo consuming the framework, bidirectional flow
+**Context:** dedicated to the microsphere system, but generalizable tools will emerge. **Alternatives:**
+a new `examples/` dir inside the framework; a fork. **Rationale:** mirror how the spin controller is
+its own repo. Generalizable outputs (62.5 MS/s parameterization, FIFO/drop, Gen-2 sync, decouple stub)
+are **contributed upstream** as part of each package's DoD; framework changes are gated + mirrored.
+
+## D3 — Channel↔board map; Board B master
+x,y on Board A (one piezo tip-tilt controller drives both); z + spin on Board B. **Board B is master**
+because it carries the already-verified spin loop. Axis order `[x,y,z,spin]` everywhere.
+
+## D4 — MIMO coupling on the host first; on-FPGA reserved
+**Context:** author asked whether inter-board data sharing improves cross-talk cancellation.
+**Decision:** v1 = host-side 4×4 K matrix (per-axis inner loops on PL; boards share clock+trigger
+only). **Reserve** an inter-board data lane + a **bypassed** `decouple` block so an on-FPGA upgrade is
+a wire-up. **Rationale:** the host loop is how the coupling is first *measured* and suffices for
+static/slow terms (CoM damping ~ seconds ≫ ~1 ms network latency); committing to on-FPGA before
+characterization would over-build. Cross-talk characterized at commissioning (WP-CALIB); FPGA modified
+then if in-band deterministic cancellation is needed.
+
+## D5 — CoM measurement = lock-in on a dither; 10 kSa/s loop
+"Oversample a dither → 10 kSa/s" = I/Q demod against the channel reference NCO, gate-accumulated over
+~100 µs → one sample/gate = 10 kSa/s, which clocks the CoM PID. The reference NCO **is** the dither.
+10 kHz loop vs ~100 Hz resonance = 100× oversampling.
+
+## D6 — Spin stays a fast PL loop; gate length / PLL deferred to the plan
+Spin is MHz/kHz-class and noise-sensitive → PL loop; the host reads spin frequency only. At 10s-of-kHz
+a 100 µs gate gives few cycles (poor resolution) → WP-BD-B chooses a longer spin gate or the optional
+digital PLL, validated against a known tone. Not a blocker.
+
+## D7 — FIFO that never stalls the writer + explicit drop accounting
+Circular BRAM, FIFO-ordered for the host, **overwrite-oldest** on overrun (never stall the real-time
+writer). PL keeps `write_count` + `drop_count`; host writes `read_count`; host also checks
+`sample_count` gaps. Back-pressure deliberately rejected (dangerous in a control loop).
+
+## D8 — Record content: {I, Q, magnitude, drive} per CoM channel; {freq, amplitude, drive} for spin
+Per-board records, one per gate. **Log the DAC drive** per channel (for tuning + AI observability).
+Field widths frozen in INTERFACES §3. **Assumption A1:** the built `lock_in` I/Q width ≤ int32 — to be
+confirmed in WP-SPEC; if wider, widen the record fields (a contract change → gate).
+
+## D9 — usphere-DAQ: bulk stream into the same-run HDF5, ms-level alignment, no NI sync line
+The 10 kSa/s stream → a per-board time-series dataset in the same run's HDF5 (+ a thin scalar poll for
+the GUI via the existing plugin protocol). **Only ms-level** alignment to the NI-6363 (common
+run-start timestamp); **no** hardware sync line. Tight/fast synchronized acquisition is future work on
+an additional daisy-chained Red Pitaya — explicitly out of scope here.
+
+## D10 — Integration = SIMPLE-AI Layer-2 driver
+Expose the instrument as one driver in `SIMPLE-AI/drivers/usphere_fpga/` (mirroring `edwards_tic/`),
+wrapping both boards, declaring every control + status field in SI units → the human control panel and
+the AI share one surface; state into proprioception (Commanded/Measured/Inferred). Driver lives in the
+SIMPLE-AI repo (one-driver-per-instrument), not the FPGA repo — open to relocating on request.
+
+## D11 — Toolchain
+Vivado ML 2025.2.1 (Zynq-7000 device files, part `xc7z020clg400-1`); Icarus Verilog for sims; Python 3
+(+PyYAML, numpy, pytest) on the dev host; stdlib Python on the boards. Vivado + boards live only on the
+device-connected machine (all Vivado/hardware steps are gates).
+
+---
+
+## Open assumptions to confirm
+- **A1** — `lock_in` I/Q output width ≤ int32 (D8; confirm in WP-SPEC).
+- **A2** — Two-board sync path: X-channel 2.0 Click Shield (out-of-the-box) vs direct S1/S2 (possible
+  secondary-board HW mod). Resolved at Batch-2 hardware bring-up (WP-SYNC notes both).
+- **A3** — EOM controller model (author didn't recall) — needs a linear-V input; confirm at WP-CALIB.

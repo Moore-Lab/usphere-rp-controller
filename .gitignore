@@ -1,0 +1,21 @@
+# Vivado / FPGA build artifacts
+fpga/**/vivado/
+*.jou
+*.log
+*.str
+.Xil/
+*.bit
+*.bin
+*.ltx
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+# Data
+*.h5
+*.hdf5
+*.npz
+# OS
+.DS_Store
