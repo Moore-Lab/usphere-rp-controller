@@ -31,10 +31,12 @@ add_files [list \
 ]
 
 # --- Reused framework RTL (exactly the modules board_a_top instantiates) ---
+# 65-16 (_ll) io: adc_deserial_ll (serial-LVDS ADC + ISERDES) + dac_interface_ll
+# (dual parallel DAC). Their Xilinx primitives (ISERDESE2/IDELAYE2/IDELAYCTRL,
+# ODDR) bind to the real Vivado UNISIM library — sim_primitives*.v are sim-only.
 add_files [list \
-    [file join $rtl_dir "io"          "adc_interface.v"] \
-    [file join $rtl_dir "io"          "sign_extend_14to16.v"] \
-    [file join $rtl_dir "io"          "dac_interface.v"] \
+    [file join $rtl_dir "io"          "adc_deserial_ll.v"] \
+    [file join $rtl_dir "io"          "dac_interface_ll.v"] \
     [file join $rtl_dir "measurement" "lock_in.v"] \
     [file join $rtl_dir "feedback"    "pid_controller.v"] \
     [file join $rtl_dir "dsp"         "nco_summer.v"] \
@@ -53,8 +55,9 @@ set_property file_type {Memory Initialization Files} [get_files [file tail $sine
 # --- Constraints ---
 add_files -fileset constrs_1 [file join $script_dir "board_a.xdc"]
 
-# NOTE: sim_primitives.v (iverilog ODDR/IBUFDS stub) is deliberately NOT added —
-# Vivado uses the real UNISIM primitives.
+# NOTE: sim_primitives.v (ODDR) and rtl/io/sim_primitives_ll.v (ISERDESE2 /
+# IDELAYE2 / IDELAYCTRL) are iverilog-only stubs and are deliberately NOT added —
+# Vivado binds the real UNISIM primitives.
 
 # Build the block design (sets system_wrapper as the synthesis top).
 source [file join $script_dir "create_block_design.tcl"]
