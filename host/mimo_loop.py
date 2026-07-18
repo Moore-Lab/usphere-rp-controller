@@ -15,9 +15,12 @@ Contract highlights it honours (INTERFACES §4):
     ``recs['sample_count'] & 0x7FFFFFFF`` beyond the expected stride is logged as a
     host-detected gap. Two independent drop signals (PL ``drop_count`` + host gap).
   * ``FeedbackController(K)``: K is 4x4 over ``[x, y, z, spin]``; measurement vector is
-    the CoM error from ``meas_*`` and spin from ``freq_count_dec``; output is per-axis
-    ``pid_setpoint_<axis>`` writes. v1 ships K diagonal + calibrated off-diagonal from
-    WP-CALIB's ``trap_calibration.npz`` when present.
+    the CoM error from ``meas_*`` and spin from ``freq_count_dec``; output is
+    ``pid_setpoint_<axis>`` writes for the CoM axes x/y/z ONLY. Spin stays a valid
+    coupling *input* column of K (its error may drive x/y/z deltas) but is never
+    written back -- the PL holds the spin lock (see module note above). v1 ships K
+    diagonal + calibrated off-diagonal from WP-CALIB's ``trap_calibration.npz`` when
+    present.
 
 Reuses the framework host package (``rp_optomech``) rather than reinventing it: the
 per-axis ``Channel`` (measurement read / setpoint encode / lock read) and the K math
@@ -200,6 +203,11 @@ def build_channels(board_a, board_b):
 
     The CoM error the on-PL PID drives to ``pid_setpoint`` is the demodulated in-phase
     quadrature (``meas_i``); spin is the decimated cycle count (INTERFACES §4).
+
+    The spin ``Channel`` carries a ``setpoint_reg`` (``pid_setpoint_spin``) purely so
+    it can share the framework's ``Channel``/``FeedbackController`` machinery -- but
+    ``MIMOLoop.step()`` never calls ``write_setpoint`` on it (see ``step()``). The PL
+    holds the spin lock; the host only reads.
     """
     return [
         Channel("x", board_a, "meas_i_x", "pid_setpoint_x",
@@ -269,14 +277,22 @@ class MIMOLoop(object):
         ``target`` is the per-axis setpoint target vector over ``[x, y, z, spin]``.
         Returns a dict with the decoded records, measurement/setpoint vectors, drops,
         and host gap counts for logging.
+
+        Spin (index 3) stays in the measurement vector and remains a valid coupling
+        **input** column of K (its error can drive x/y/z deltas), but the host must
+        NEVER write ``pid_setpoint_spin``: the PL holds the spin lock and a host
+        write here would fight it (ARCH §3, Plane 1 -- host only *reads* spin).
+        Setpoint writes are therefore restricted to the CoM axes x/y/z (indices
+        0,1,2); index 3 is never written.
         """
         recs = self.drain_and_reconcile()
         measured = self.measurement_vector()
         error = np.asarray(target, dtype=float) - measured
         delta = self.fc.K.dot(error)
         setpoint = np.asarray(target, dtype=float) + delta
-        if np.any(delta != 0):
-            for c, sp in zip(self.channels, setpoint):
+        com_delta = delta[:3]                      # x, y, z only -- never spin
+        if np.any(com_delta != 0):
+            for c, sp in zip(self.channels[:3], setpoint[:3]):
                 c.write_setpoint(sp)
         return dict(
             records=recs,

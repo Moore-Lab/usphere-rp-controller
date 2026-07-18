@@ -174,9 +174,64 @@ def test_k_solve_applies_coupling_to_setpoints(sim):
     assert a.board.read("pid_setpoint_x") == 1200
     # delta_y = 1*200 -> setpoint_y = 1200
     assert a.board.read("pid_setpoint_y") == 1200
-    # z, spin on target -> unchanged
+    # z on target -> written back unchanged (delta_z = 0, but x/y triggered the write).
     assert b.board.read("pid_setpoint_z") == 500
-    assert b.board.read("pid_setpoint_spin") == 5000
+    # Spin is measurement-only: the host must NEVER write pid_setpoint_spin (the PL
+    # holds the spin lock), so the register stays at its untouched reset value (0),
+    # not the target (5000).
+    assert b.board.read("pid_setpoint_spin") == 0
+
+
+def test_step_never_writes_spin_setpoint(sim):
+    """ARCH §3 / Plane 1 invariant: the host only *reads* spin (it never sits in or
+    closes the spin loop -- the PL holds the spin lock). Spin must stay a valid
+    coupling *input* column of K (its error can drive x/y/z deltas), but
+    ``MIMOLoop.step()`` must NEVER write ``pid_setpoint_spin``.
+
+    Regression for the bug where ``step()`` wrote every channel's setpoint
+    (including spin) whenever ANY delta was nonzero, closing a host feedback loop
+    on spin and fighting the PL's own spin lock.
+    """
+    a, b = sim
+    # x, y, z measured exactly on target -> their own errors are zero.
+    a.fake.set_input(regs_a.REGISTERS["meas_i_x"]["offset"], 1000)
+    a.fake.set_input(regs_a.REGISTERS["meas_i_y"]["offset"], 1000)
+    b.fake.set_input(regs_b.REGISTERS["meas_i_z"]["offset"], 500)
+    # Spin measured well off target -> spin error is clearly nonzero.
+    b.fake.set_input(regs_b.REGISTERS["freq_count_dec_spin"]["offset"], 3000)
+
+    K = np.eye(4)
+    K[3, 3] = 1.0     # spin's own diagonal term (the old bug's trigger)
+    K[0, 3] = 0.1     # spin also couples into x -- a legitimate coupling INPUT
+    loop = MIMOLoop(a.board, b.board, K=K)
+
+    # Wrap every board.write so we can inspect exactly which registers got a write.
+    write_log = []
+    for board in (a.board, b.board):
+        orig_write = board.write
+
+        def logging_write(name, value, _orig=orig_write):
+            write_log.append(name)
+            return _orig(name, value)
+
+        board.write = logging_write
+
+    target = [1000.0, 1000.0, 500.0, 5000.0]     # spin error = 5000 - 3000 = 2000
+    loop.step(target)
+
+    # The defect: the host must never write the spin setpoint register.
+    assert "pid_setpoint_spin" not in write_log
+    assert b.board.read("pid_setpoint_spin") == 0    # untouched reset value
+
+    # The fix must not disable ALL writes: x/y/z still get their setpoints,
+    # and x's delta correctly includes the spin->x coupling term.
+    assert "pid_setpoint_x" in write_log
+    assert "pid_setpoint_y" in write_log
+    assert "pid_setpoint_z" in write_log
+    # delta_x = 1*0 (x error) + 0.1*2000 (spin coupling) = 200 -> setpoint_x = 1200
+    assert a.board.read("pid_setpoint_x") == 1200
+    assert a.board.read("pid_setpoint_y") == 1000
+    assert b.board.read("pid_setpoint_z") == 500
 
 
 # --------------------------------------------------------------------------- #
