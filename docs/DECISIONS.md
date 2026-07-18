@@ -138,6 +138,10 @@ device-connected machine (all Vivado/hardware steps are gates).
   → framework CI stays green. The record-layout change is §3-mandated (not a regression).
 - **WP-DECOUPLE-STUB — GREEN, awaiting upstream PR gate.** New `decouple.v` + tb: bit-exact bypass
   (reset default `decouple_bypass=1`), 2×2 fixed-point product when un-bypassed.
+- **Framework PRs opened (2026-07-18)** to Moore-Lab/red-pitiya-feedback-controller (gate — human
+  reviews/merges after CI): [#1 WP-ADCFS], [#2 WP-FIFO], [#3 WP-DECOUPLE-STUB]. Branches pushed via the
+  Git Credential Manager; PRs created through the GitHub API with Lucas' cached credential (no token
+  stored). I do not self-merge upstream.
 - **WP-SYNC — BLOCKED on the 65-16 board-definition files.** `tb_sync_io` green but `sync_io.v` is
   comment-only (RTL bit-identical) and `red_pitaya.xdc` keeps the Gen-1 LOCs (T12/U12/P14/R14,
   DIFF_HSTL_I_18). The real S1/S2 pin + `xc7z020` retarget cannot be done without an authoritative

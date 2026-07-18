@@ -23,21 +23,20 @@ execution log. Batch 0 is unblocked and ready to dispatch; all states below unch
 | WP-SYNC | blocked | — | wp/WP-SYNC (fw) | 2026-07-18 | tb_sync_io green but RTL/XDC bit-identical (documentary); **real S1/S2 + xc7z020 retarget needs the 65-16 board-definition files + Vivado (Batch 2)** |
 | WP-BD-A | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
 | WP-BD-B | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
-| WP-MIMO-HOST | ready | — | — | 2026-07-18 | unblocked (WP-SPEC done + WP-FIFO green) — Batch 1 |
-| WP-DAQ | ready | — | — | 2026-07-18 | unblocked (WP-SPEC done + WP-FIFO green) — Batch 1 |
-| WP-DRIVER | ready | — | — | 2026-07-18 | unblocked (WP-SPEC done → registers_board_*.py generated) — Batch 1 |
+| WP-MIMO-HOST | in-progress | orch | wp/WP-MIMO-HOST | 2026-07-18 | Batch 1 dispatched (workflow w3wzb9sdt) |
+| WP-DAQ | in-progress | orch | wp/WP-DAQ | 2026-07-18 | Batch 1 dispatched (host + usphere-DAQ plugin) |
+| WP-DRIVER | in-progress | orch | wp/WP-DRIVER | 2026-07-18 | Batch 1 dispatched (SIMPLE-AI driver) |
 | WP-CALIB | blocked | — | — | 2026-07-18 | needs WP-MIMO-HOST, WP-DAQ; commissioning-gated |
 
 ## Batch 0 outcome (2026-07-18)
 Executed via isolated worktrees + independent review. **WP-SPEC merged.** WP-ADCFS · WP-FIFO ·
-WP-DECOUPLE-STUB are green and code-complete, **awaiting the human upstream-PR gate** (framework repo).
-WP-SYNC is blocked on the 65-16 board-definition files (real S1/S2 pin/part retarget can't be done
-without them). Details in `DECISIONS.md` execution log.
+WP-DECOUPLE-STUB green + code-complete → **PRs #1/#2/#3 opened** to Moore-Lab/red-pitiya-feedback-controller,
+awaiting the human review + merge (framework CI runs). WP-SYNC blocked on the 65-16 board-definition
+files (real S1/S2 pin/part retarget can't be done without them). Details in `DECISIONS.md`.
 
-## Current ready batch (Batch 1)
-WP-MIMO-HOST · WP-DAQ · WP-DRIVER — unblocked by WP-SPEC (done) + WP-FIFO (green record/drop semantics);
-disjoint paths across this repo + SIMPLE-AI; no hardware. Ready to dispatch. (WP-BD-A/B still need the
-four framework merges.)
+## Batch 1 — in-progress (dispatched 2026-07-18, workflow w3wzb9sdt)
+WP-MIMO-HOST · WP-DAQ · WP-DRIVER — building in isolated worktrees (host loop + HDF5/DAQ + SIMPLE-AI
+driver), no hardware. (WP-BD-A/B still need the four framework merges.)
 
 ## Pending gates
 GATE 2 (plan + workspace review) — awaiting the human. **Upstream framework PRs** (WP-ADCFS/FIFO/
