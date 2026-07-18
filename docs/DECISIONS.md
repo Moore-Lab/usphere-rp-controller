@@ -237,6 +237,23 @@ device-connected machine (all Vivado/hardware steps are gates).
   records; MASTER sync). **Sequencing:** re-wire WP-BD-A/B io to the `_ll` modules AFTER PR #5 merges +
   submodule re-bump (avoids coupling the boards to an unmerged branch).
 
+### 2026-07-18 — Vivado bring-up started on the device machine (loopback available)
+Lucas merged framework PRs #4+#5, wired a DAC1->ADC1 / DAC2->ADC2 loopback, and enabled testing.
+Submodule bumped to merged framework (`_ll` io available); WP-BD-A/B **re-wired to the `_ll` serial-ADC/
+dual-DAC io** and merged (elaborate green). **Vivado 2025.2.1 confirmed on this machine**
+(`C:\AMDDesignTools\2025.2.1\Vivado`). Ran real `validate_bd_design` passes on Board A and drove the BD
+bring-up:
+- **Fixed:** the `xlconcat` lane wiring (two IBUFDS on one 2-bit bus, `BD 5-676`); confirmed
+  `adc_dclk = 125 MHz` (RedPitaya `sdc_ll` `create_clock -period 8.0`).
+- **Open (interconnected hardware bring-up, deferred to device):** (1) `util_ds_buf`->`clk_wiz` FREQ_HZ
+  needs a `diff_clock_rtl` interface port (FREQ_HZ is read-only on port/IBUF_OUT/CLK_IN_D); (2) the
+  BD-wrapper (`system_wrapper`) port names must be reconciled with `board_a.xdc` (the xdc names the
+  RTL-top ports, not the BD ports) — a systematic pass across all IO; (3) MMCM VCO/phase, the 250 MHz
+  ISERDES bit clock, and IDELAY/BITSLIP tap tuning are on-hardware bring-up.
+**Assessment:** the software is complete + integrated; a routable Board-A bitstream is genuine iterative
+FPGA integration that converges far faster with the board in the loop (timing + ISERDES tuning), and the
+loopback test is blocked on the **65-16 IP/hostname** (still not provided).
+
 ### Contract-vs-reality: the streaming host API (§4) — RECONCILE
 Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
 (`StreamReader.drain()`, `reader.consumed`, `board.write_reg`) does **not** exist as written: the framework
