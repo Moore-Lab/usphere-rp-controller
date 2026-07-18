@@ -9,10 +9,18 @@
 # (synth/impl, WNS >= 0, device machine) is a SEPARATE gate and is NOT run here.
 #
 # Build defines:
-#   -DSIM                    swap sync_io IBUFDS/OBUFDS for plain wires (Icarus
-#                            has no behavioural model for the Xilinx primitives)
+#   -DSIM                    swap sync_io + board_b_top IBUFDS/OBUFDS for plain
+#                            wires and bind the SERDES/ODDR behavioural models
+#                            (Icarus has no model for the Xilinx I/O primitives)
 #   -DADC_FS=62500000        65-16 TI ADC sample rate (62.5 MS/s)
 #   -DFABRIC_CLK=125000000   fabric/DAC clock => STROBE_DIV = 2 (WP-ADCFS)
+#
+# 65-16 TI (Z20_ll) serial io (WP-BD-B-IO): the parallel adc_interface +
+# sign_extend_14to16 and the interleaved DAC are replaced by adc_deserial_ll +
+# dac_interface_ll. Their unsynthesizable Xilinx I/O primitives get behavioural
+# models under -DSIM ONLY: rtl/io/sim_primitives_ll.v (ISERDESE2/IDELAYE2/
+# IDELAYCTRL) + this board's sim_io_primitives_ll.v (ODDR). Neither sim file is
+# added to the Vivado project (real unisim primitives bind there — a GATE).
 # ============================================================================
 set -euo pipefail
 
@@ -33,8 +41,10 @@ OUT="${OUT_DIR}/board_b.elab.out"
 SRCS=(
     "${HERE}/board_b_top.v"
     "${HERE}/board_b_regs.v"
-    "${FW}/io/adc_interface.v"
-    "${FW}/io/sign_extend_14to16.v"
+    "${HERE}/sim_io_primitives_ll.v"
+    "${FW}/io/adc_deserial_ll.v"
+    "${FW}/io/dac_interface_ll.v"
+    "${FW}/io/sim_primitives_ll.v"
     "${FW}/measurement/lock_in.v"
     "${FW}/measurement/freq_counter.v"
     "${FW}/feedback/pid_controller.v"
