@@ -147,7 +147,7 @@ device-connected machine (all Vivado/hardware steps are gates).
 ### Decisions/assumptions from Batch 0
 - **decouple_coeff fixed-point = Q4.12 signed** (matches PID `pid_gains`, §8). Worker-chosen; the
   contract left it open. To be **re-frozen when the on-FPGA MIMO plane is activated** (Plane 3, future).
-- **Proposed contract clarifications (frozen-interface change = GATE; NOT yet applied, pending human):**
+- **Contract clarifications — APPLIED + re-frozen 2026-07-18** (Lucas approved all 3; no generated code changed):
   (1) `gate_cycles_com`/`gate_cycles_spin` count **ADC samples** (post-WP-ADCFS strobe domain), not
   "fabric cycles" — 6250 samples @62.5 MS/s = 100 µs = 10 kSa/s; INTERFACES §1 wording to fix. (2) §7
   ownership: fold `rtl/measurement/{lock_in,freq_counter}.v` under WP-ADCFS (the lock_in 62.5 MS/s

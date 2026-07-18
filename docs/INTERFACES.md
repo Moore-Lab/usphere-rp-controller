@@ -1,5 +1,9 @@
 # INTERFACES — `usphere-feedback-controller` (FROZEN at GATE 1)
 
+> **Re-frozen 2026-07-18** with three intent-preserving clarifications (no generated code changed):
+> `gate_cycles_*` count **ADC samples**, not fabric cycles; §7 folds `rtl/measurement/{lock_in,freq_counter}.v`
+> under WP-ADCFS; CoM lanes are authored as flat axis-letter register lists. Rationale in `DECISIONS.md`.
+
 These are the contracts parallel workers build against. **Changing any of them is a gate**, not a
 unilateral edit — if a contract is wrong, stop and escalate. Reused contracts live in the framework
 and are referenced, not restated:
@@ -26,8 +30,8 @@ generator auto-allocates offsets** and a `verify_offsets`-style check enforces t
 | `control` | rw | `sys_enable[0]`, `dac_enable[1]`, `phase_reset[2]`; per-CoM-axis `pid_enable`, and (Board B) spin `pid_enable`/`lock_enable` bits |
 | `magic` | ro | const `0xDEADBEEF` (bridge sanity) |
 | `scratch` | rw | SW round-trip test |
-| `gate_cycles_com` | rw | lock-in window in fabric cycles (≈ 6250 → 10 kSa/s at 62.5 MS/s ADC) |
-| `gate_cycles_spin` | rw | *(Board B)* spin measurement window (set for resolution at 10s kHz) |
+| `gate_cycles_com` | rw | lock-in window in **ADC samples** (6250 → 10 kSa/s at 62.5 MS/s ADC). Post-WP-ADCFS the gate counts ADC valid-strobes, not fabric cycles. |
+| `gate_cycles_spin` | rw | *(Board B)* spin measurement window in **ADC samples** (set for resolution at 10s kHz) |
 | `threshold` | rw | discriminator / sensitivity (codes) |
 | `sync_control` | rw | `master_en[0]`, `slave_en[1]`, `retransmit_en[2]` (drives `sync_io`) |
 
@@ -51,8 +55,10 @@ generator auto-allocates offsets** and a `verify_offsets`-style check enforces t
 | `decouple_bypass` | rw | reset **1** = pass-through (decoupling block bypassed) |
 | `decouple_coeff[..]` | rw | reserved fixed-point cross-axis coefficients |
 
-**Per-channel lane — `lock_in` (CoM: x,y on A; z on B).** Declared once in the spec `channels:`
-block, replicated per axis (`{name}_{axis}`).
+**Per-channel lane — `lock_in` (CoM: x,y on A; z on B).** The lane register set below, replicated per
+axis (`{name}_{axis}`, frozen axis letters). *Authoring note (2026-07-18): the framework codegen's
+`channels:` expansion substitutes a numeric suffix (`_0/_1`), so the specs author these lanes as flat
+per-axis register lists to preserve the frozen axis-letter names (`_x/_y/_z`).*
 
 | Register | Acc | Meaning |
 |----------|-----|---------|
@@ -226,7 +232,7 @@ orchestrator reviews/merges upstream with the framework's CI green, and mirrors 
 | `calibration/**` | WP-CALIB | EOM/AOM/piezo runbooks + scripts |
 | `docs/**`, `roles/**`, `CLAUDE.md` | orchestrator | STATUS.md single-writer; DECISIONS.md append-only |
 | **red-pitiya-feedback-controller (framework — gated)** | | |
-| `rtl/io/adc_interface.v`, `rtl/dsp/{cic_decimator,comp_fir,dac_sine,nco_summer}.v`, `regspec/**` (adc_fs knob) | WP-ADCFS | `ADC_FS ≠ FABRIC_CLK` parameterization |
+| `rtl/io/adc_interface.v`, `rtl/dsp/{cic_decimator,comp_fir,dac_sine,nco_summer}.v`, `rtl/measurement/{lock_in,freq_counter}.v`, `regspec/**` (adc_fs knob) | WP-ADCFS | `ADC_FS ≠ FABRIC_CLK` parameterization + the lock_in 62.5 MS/s valid-strobe adaptation |
 | `rtl/infra/streaming_buffer.v` | WP-FIFO | drop-detection + `words_per_record` |
 | `rtl/infra/sync_io.v`, `constraints/red_pitaya.xdc` | WP-SYNC | S1/S2 Gen-2 retarget, `xc7z020` |
 | `rtl/feedback/decouple.v` (new, bypassed stub) | WP-DECOUPLE-STUB | future MIMO plane |
