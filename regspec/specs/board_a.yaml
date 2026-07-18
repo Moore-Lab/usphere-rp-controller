@@ -1,0 +1,200 @@
+# board_a.yaml — Red Pitaya STEMlab 65-16 TI "Board A" (CoM x,y — SLAVE board).
+#
+# Two identical lock-in CoM lanes (x, y). Authored as explicit flat register
+# lists (NOT a `channels:` block) because the frozen host contract
+# (INTERFACES.md §4/§6) writes registers by axis LETTER — `pid_setpoint_x`,
+# `pid_setpoint_y` — and the codegen `channels:` construct can only stamp a
+# NUMERIC index suffix (`fmt.format(i=ch)` in regspec.py `_expand_channels`),
+# i.e. it would emit `pid_setpoint_0/_1`, not `_x/_y`. See WP-SPEC finding.
+# This mirrors the documented flat-list pattern of spin_controller.yaml.
+#
+# Register names, access, fields, const values, and semantics are the FROZEN
+# contract of INTERFACES.md §1; byte offsets are auto-allocated by the generator.
+# Generate: python red-pitiya-feedback-controller/regspec/gen_all.py \
+#             regspec/specs/board_a.yaml --outdir fpga/board_a
+
+meta:
+  name: board_a
+  description: >
+    Board A (SLAVE) of the two-board usphere feedback controller — the two
+    centre-of-mass axes x and y (~100 Hz, lock-in demod -> AOM/piezo). Shared
+    control/streaming/reserved-decouple header plus two lock_in lanes. Records
+    stream at words_per_record = 7 (28 bytes); see INTERFACES.md §3.
+  base_address: 0x40000000
+  data_width: 32
+
+registers:
+  # ============================ shared header ============================
+  - name: control
+    access: rw
+    reset: 0x1
+    description: >
+      Global control. sys_enable/dac_enable/phase_reset plus per-CoM-axis
+      pid_enable (x, y).
+    fields:
+      - {name: sys_enable,   bits: 0, description: master enable / heartbeat}
+      - {name: dac_enable,   bits: 1, description: enable DAC output stage}
+      - {name: phase_reset,  bits: 2, description: pulse to reset all NCO phases}
+      - {name: pid_enable_x, bits: 3, description: engage x-axis PID}
+      - {name: pid_enable_y, bits: 4, description: engage y-axis PID}
+  - name: magic
+    access: ro
+    source: const
+    reset: 0xDEADBEEF
+    description: Bridge sanity constant — read to confirm the AXI link is alive.
+  - name: scratch
+    access: rw
+    description: Software round-trip test register (write/read to verify the bridge).
+  - name: gate_cycles_com
+    access: rw
+    reset: 0x186A              # 6250 -> 10 kSa/s at the 62.5 MS/s ADC strobe
+    description: Lock-in window in ADC-strobe cycles (~6250 -> 10 kSa/s at 62.5 MS/s).
+  - name: threshold
+    access: rw
+    reset: 0x32               # 50 codes
+    description: Discriminator / sensitivity half-band, in ADC codes.
+  - name: sync_control
+    access: rw
+    description: Multi-board trigger sync over the DAISY/SATA connector (drives sync_io).
+    fields:
+      - {name: master_en,     bits: 0, description: drive DAISY-OUT from the local gate (unused on slave)}
+      - {name: slave_en,      bits: 1, description: use synchronised DAISY-IN as gate/sync_reset (Board A default)}
+      - {name: retransmit_en, bits: 2, description: forward received pulse (3+ board daisy chain)}
+
+  # =================== streaming buffer + drop detection ===================
+  - name: buffer_enable
+    access: rw
+    description: bit 0 -> stream one record per gate into the circular buffer.
+    fields: [{name: enable, bits: 0}]
+  - name: buffer_write_ptr
+    access: ro
+    source: input
+    description: Next slot the PL will write (0 .. depth-1).
+  - name: buffer_write_count
+    access: ro
+    source: input
+    description: Monotonic total records written since enable.
+  - name: buffer_read_count
+    access: rw
+    description: Host writes the total number of records it has consumed (drain handshake).
+  - name: buffer_drop_count
+    access: ro
+    source: input
+    description: Records overwritten before the host read them (authoritative PL drop counter).
+  - name: buffer_depth
+    access: ro
+    source: const
+    reset: 0x400              # 1024 records
+    description: Circular-buffer depth in records (from the PL BRAM parameter).
+  - name: buffer_words_per_record
+    access: ro
+    source: const
+    reset: 0x7                # 7 words = 28 bytes; Board A record (INTERFACES.md §3)
+    description: Words per streamed record (constant; 7 for Board A).
+
+  # =============== reserved: future on-FPGA decoupling plane ===============
+  # Present but inert in v1. RTL owned by WP-DECOUPLE-STUB (framework, gated).
+  - name: interboard_control
+    access: rw
+    reset: 0x0
+    description: Reserved; default 0 (inter-board data lane disabled).
+  - name: decouple_bypass
+    access: rw
+    reset: 0x1
+    description: Reserved; reset 1 = pass-through (decoupling block bypassed).
+  - name: decouple_coeff_0
+    access: rw
+    reset: 0x0
+    description: Reserved cross-axis coefficient 0 (fixed-point; inert in v1).
+  - name: decouple_coeff_1
+    access: rw
+    reset: 0x0
+    description: Reserved cross-axis coefficient 1 (fixed-point; inert in v1).
+
+  # =========================== x lock_in lane ===========================
+  - name: lockin_ref_tw_x
+    access: rw
+    description: x reference/dither NCO phase increment (the demod frequency).
+  - name: drive_amplitude_x
+    access: rw
+    reset: 0x0
+    description: x feedback (and dither, if applied) drive amplitude scale.
+  - name: pid_setpoint_x
+    access: rw
+    description: x target for the demodulated error (signed; 0 = cool to zero).
+  - name: pid_gains_x
+    access: rw
+    description: "x [31:16] = kp, [15:0] = ki (Q4.12 signed)."
+    fields:
+      - {name: kp, bits: [16, 31]}
+      - {name: ki, bits: [0, 15]}
+  - name: nco_shift_x
+    access: rw
+    description: x PID-out shift before the drive.
+  - name: pid_output_x
+    access: ro
+    source: input
+    description: x control output (signed).
+  - name: pid_status_x
+    access: ro
+    source: input
+    description: bit 0 sat_high, bit 1 sat_low.
+    fields:
+      - {name: sat_high, bits: 0}
+      - {name: sat_low,  bits: 1}
+  - name: meas_i_x
+    access: ro
+    source: input
+    description: x demodulated in-phase (I) lock-in output (int32).
+  - name: meas_q_x
+    access: ro
+    source: input
+    description: x demodulated quadrature (Q) lock-in output (int32).
+  - name: meas_mag_x
+    access: ro
+    source: input
+    description: x magnitude over the gate.
+
+  # =========================== y lock_in lane ===========================
+  - name: lockin_ref_tw_y
+    access: rw
+    description: y reference/dither NCO phase increment (the demod frequency).
+  - name: drive_amplitude_y
+    access: rw
+    reset: 0x0
+    description: y feedback (and dither, if applied) drive amplitude scale.
+  - name: pid_setpoint_y
+    access: rw
+    description: y target for the demodulated error (signed; 0 = cool to zero).
+  - name: pid_gains_y
+    access: rw
+    description: "y [31:16] = kp, [15:0] = ki (Q4.12 signed)."
+    fields:
+      - {name: kp, bits: [16, 31]}
+      - {name: ki, bits: [0, 15]}
+  - name: nco_shift_y
+    access: rw
+    description: y PID-out shift before the drive.
+  - name: pid_output_y
+    access: ro
+    source: input
+    description: y control output (signed).
+  - name: pid_status_y
+    access: ro
+    source: input
+    description: bit 0 sat_high, bit 1 sat_low.
+    fields:
+      - {name: sat_high, bits: 0}
+      - {name: sat_low,  bits: 1}
+  - name: meas_i_y
+    access: ro
+    source: input
+    description: y demodulated in-phase (I) lock-in output (int32).
+  - name: meas_q_y
+    access: ro
+    source: input
+    description: y demodulated quadrature (Q) lock-in output (int32).
+  - name: meas_mag_y
+    access: ro
+    source: input
+    description: y magnitude over the gate.
