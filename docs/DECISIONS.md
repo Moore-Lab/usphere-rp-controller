@@ -186,6 +186,24 @@ device-connected machine (all Vivado/hardware steps are gates).
   gains `Range(high=8)` vs Q4.12 true max `7.999755859375` — tighten the bound; (b) `read_drive` uses the
   ADC LSB scale, not the DAC scale — cosmetic until WP-CALIB; (c) CoM `set_setpoint` unclamped past ±1 V.
 
+### 2026-07-18 (later) — framework merged, PRs closed out, 65-16 board pins acquired
+- **Framework PRs #1–#3 MERGED** by Lucas into `red-pitiya-feedback-controller` main (eb23839:
+  merges of WP-ADCFS, WP-FIFO, WP-DECOUPLE-STUB). WP-BD-A/B now buildable against the merged RTL
+  (bump the submodule pointer to eb23839 before WP-BD).
+- **SIMPLE-AI driver resolved.** Lucas pushed his SIMPLE-AI main (origin/main → ddd55e8, now carries
+  the `StatusField(column=)` schema the driver needs). Rebuilt `wp/WP-DRIVER` on the current origin/main
+  (2 commits), re-verified green (36 pytest + mypy --strict clean via ephemeral mypy — mypy is not in
+  origin/main's locked deps, but the code types clean), pushed, opened **SIMPLE-AI PR #1**. usphere-DAQ
+  plugin = **PR #1** there. All package PRs are now open/merged.
+- **65-16 TI (Z20_ll) board pins acquired.** The active FPGA sources are in the separate repo
+  **RedPitaya/RedPitaya-FPGA** (the main RedPitaya repo's `fpga/` is only an archived bitstream). Cloned
+  `Release-2025.2` (matches Vivado 2025.2.1). The 65-16 TI builds as **Z20_ll**, part
+  **`xc7z020clg400-1`**, board pins in **`sdc_ll/red_pitaya.xdc`**. Sync/daisy ("SATA") connector:
+  `daisy_p_o/n_o[0]`=V6/W6, `[1]`=U7/V7 (outputs), `daisy_p_i/n_i[0]`=T5/U5, `[1]`=T9/U10 (inputs),
+  IOSTANDARD `DIFF_SSTL18_I`; plus `out_sync_o`=Y16 and `exp_p/n_io[0..10]` (E1 GPIO = the reserved
+  inter-board data lane). These replace the framework's Gen-1 daisy LOCs (T12/U12, P14/R14) in WP-SYNC.
+  Note: our docs say "S1/S2"; Red Pitaya's board file calls it the daisy/SATA connector — same pins.
+
 ### Contract-vs-reality: the streaming host API (§4) — RECONCILE
 Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
 (`StreamReader.drain()`, `reader.consumed`, `board.write_reg`) does **not** exist as written: the framework
