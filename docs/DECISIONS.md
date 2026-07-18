@@ -204,6 +204,28 @@ device-connected machine (all Vivado/hardware steps are gates).
   inter-board data lane). These replace the framework's Gen-1 daisy LOCs (T12/U12, P14/R14) in WP-SYNC.
   Note: our docs say "S1/S2"; Red Pitaya's board file calls it the daisy/SATA connector — same pins.
 
+### Batch 2 executed (2026-07-18) — WP-SYNC + WP-BD-A/B, isolated worktrees, independent review
+- **WP-SYNC — DONE → framework PR #4.** Real Gen-2 Z20_ll retarget: daisy pins V6/W6·U7/V7 (out),
+  T5/U5·T9/U10 (in), IOSTANDARD DIFF_SSTL18_I, part xc7z020clg400-1; 2-FF CDC + master/slave/retransmit
+  algorithm unchanged; `fpga/drc_gen2.tcl` for the Vivado DRC gate. tb_sync_io 8/8, check_all green.
+- **WP-BD-A — DONE, merged (286f0d7).** Board A (slave x,y): structural top wiring board_a_regs + 2 CoM
+  lock-in lanes + streaming_buffer(7) + sync_io(slave) + bypassed decouple, ADC_FS strobe (STROBE_DIV=2);
+  full BD/project/build Tcl + Z20_ll xdc. iverilog smoke-elaboration green vs real merged framework RTL
+  (verified non-stubbed). §1/§2/§3/§8 conform; pins verbatim from the board file.
+- **WP-BD-B — DONE, merged (c0e4734).** Board B (master z,spin): top with z lock-in + spin freq-counter
+  lanes + streaming_buffer(6) + sync_io(master) + bypassed decouple. Elaborates green. **Gap: its
+  block-design Tcl is not yet authored** (only top + xdc + elaborate.sh) — author it (mirror WP-BD-A)
+  before the Vivado gate.
+- **NEW REQUIRED PACKAGE — WP-IO-LL (framework, gated).** The board tops reuse the framework's **125-14**
+  io models, but the **65-16 TI io is fundamentally different** (confirmed from `sdc_ll/red_pitaya.xdc`):
+  the ADC is **serial-LVDS** — `adc_data_i[lane][±]` = 2 differential data lanes/channel + `adc_dclk`
+  (data clk) + `adc_fclk` (frame clk) → needs **ISERDES deserialization**; the DAC is **dual parallel
+  14-bit** (`dac_data_o[13:0]` + `dac_wrta/b_o`). The framework `adc_interface.v`/`dac_interface.v` do not
+  match. **A routable 65-16 bitstream requires a new io layer** modeled on RedPitaya's
+  `prj/logic/rtl/red_pitaya_top_ll.sv` (the "_ll"/Z20_ll reference in RedPitaya-FPGA). This is the real
+  remaining pre-bitstream work; WP-BD-A/B then re-wire their io to it. Not a defect in WP-BD — honestly
+  escalated by the workers, who composed against the current frozen io contract and elaborate clean.
+
 ### Contract-vs-reality: the streaming host API (§4) — RECONCILE
 Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
 (`StreamReader.drain()`, `reader.consumed`, `board.write_reg`) does **not** exist as written: the framework

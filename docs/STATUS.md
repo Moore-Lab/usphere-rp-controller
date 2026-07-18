@@ -20,9 +20,10 @@ execution log. Batch 0 is unblocked and ready to dispatch; all states below unch
 | WP-ADCFS | in-review | — | wp/WP-ADCFS (fw) | 2026-07-18 | green: 16/16 sims @ADC_FS=62.5e6, default 125e6 bit-identical; **awaiting upstream PR gate** |
 | WP-FIFO | in-review | — | wp/WP-FIFO (fw) | 2026-07-18 | green: §3 words_per_record 7/6 + drop_count/read_count + overwrite-oldest; only consumer is its own tb; **awaiting PR gate** |
 | WP-DECOUPLE-STUB | in-review | — | wp/WP-DECOUPLE-STUB (fw) | 2026-07-18 | green: bit-exact bypass + 2×2 product; Q4.12 coeffs; **awaiting PR gate** |
-| WP-SYNC | ready | — | wp/WP-SYNC (fw) | 2026-07-18 | **board pins acquired** from RedPitaya-FPGA Z20_ll (`sdc_ll/red_pitaya.xdc`): daisy out V6/W6·U7/V7, in T5/U5·T9/U10, DIFF_SSTL18_I, part xc7z020clg400-1 — ready to complete the real XDC retarget + prep Vivado DRC gate |
-| WP-BD-A | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
-| WP-BD-B | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
+| WP-SYNC | in-review | — | wp/WP-SYNC (fw) | 2026-07-18 | **done** — real Z20_ll retarget (daisy V6/W6·U7/V7 out, T5/U5·T9/U10 in, DIFF_SSTL18_I, xc7z020); tb_sync_io 8/8 + check_all green → **PR #4** (+ Vivado DRC gate) |
+| WP-BD-A | **done** | orch | →master | 2026-07-18 | merged 286f0d7; iverilog smoke-elaborates green vs merged framework; top+BD Tcl+xdc; gates: Vivado + **WP-IO-LL** (65-16 serial-ADC/dual-DAC io) |
+| WP-BD-B | **done** | orch | →master | 2026-07-18 | merged c0e4734; elaborates green; top+xdc; **BD Tcl still to author**; gates: Vivado + WP-IO-LL |
+| WP-IO-LL | ready (NEW) | — | — | 2026-07-18 | **new framework package** — retarget `adc_interface` (serial-LVDS 16-bit, ISERDES + frame/data clocks) + `dac_interface` (dual parallel 14-bit + wrt strobes) for the 65-16 TI, modeled on RedPitaya `prj/logic/rtl/red_pitaya_top_ll.sv`. **Required before a routable 65-16 bitstream.** Gated (framework). |
 | WP-MIMO-HOST | **done** | orch | →master | 2026-07-18 | merged 9983047; 7 tests; fix 8285ccd (host never writes pid_setpoint_spin — ARCH invariant) |
 | WP-DAQ | **done** (host) | orch | host→master | 2026-07-18 | host merged 62a8921 (13 pass/5 plugin-skip); plugin → **usphere-DAQ PR #1** (awaiting your merge) |
 | WP-DRIVER | **done** | orch | wp/WP-DRIVER (SIMPLE-AI) | 2026-07-18 | rebuilt on pushed origin/main; green (36 tests + mypy --strict clean); → **SIMPLE-AI PR #1** (awaiting your merge) |
@@ -39,12 +40,18 @@ All three green. WP-MIMO-HOST + WP-DAQ(host) **merged to master** (full host sui
 plugin-skip). WP-DRIVER (SIMPLE-AI) + the WP-DAQ RP_FEEDBACK plugin (usphere-DAQ) are green on branches
 in **their own repos**, awaiting the human's merge (those repos hold the user's WIP — not auto-merged).
 
-## Next: Batch 2 (block designs, then hardware)
-Framework PRs **#1–#3 MERGED** into red-pitiya-feedback-controller `main` (eb23839). WP-SYNC is now
-**unblocked** (Z20_ll board pins acquired). Remaining pre-hardware work: **complete WP-SYNC's real XDC
-retarget** + **build WP-BD-A/B** against the merged framework (bump the submodule to eb23839 first).
-Then the hardware gates: Vivado bitstream (WNS ≥ 0) → single-board 65-16 bring-up (need its IP) →
-two-board (2nd 65-16) → first closed loop per axis.
+## Batch 2 outcome (2026-07-18)
+WP-SYNC done → **framework PR #4** (real Z20_ll retarget). WP-BD-A/B **merged** to master (both
+iverilog-elaborate green vs the merged framework). **New finding:** the board tops still instantiate the
+framework's 125-14 io models — the 65-16 TI needs a serial-LVDS ADC (ISERDES) + dual-parallel DAC io
+layer → new package **WP-IO-LL** (template: RedPitaya `red_pitaya_top_ll.sv`). WP-BD-B's block-design
+Tcl is also still to author.
+
+## Remaining before a working bitstream / hardware
+1. **WP-IO-LL** (new framework pkg) — the 65-16 serial-ADC/dual-DAC io retarget. **This is the real gap.**
+2. WP-BD-B block-design Tcl; re-wire WP-BD-A/B io once WP-IO-LL lands.
+3. Merge framework PR #4 (WP-SYNC). Then the hardware gates: Vivado bitstream (WNS ≥ 0) → single-board
+   65-16 bring-up (need its IP) → two-board (2nd 65-16) → first closed loop per axis.
 
 ## Pending gates
 GATE 2 (plan + workspace review) — awaiting the human. **Upstream framework PRs** (WP-ADCFS/FIFO/
