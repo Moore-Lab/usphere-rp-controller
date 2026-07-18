@@ -46,6 +46,13 @@ set_property CONFIG.C_BUF_TYPE {IBUFDS} $dclk_ibuf
 connect_bd_net [get_bd_ports adc_dclk_p] [get_bd_pins adc_dclk_ibuf/IBUF_DS_P]
 connect_bd_net [get_bd_ports adc_dclk_n] [get_bd_pins adc_dclk_ibuf/IBUF_DS_N]
 set DCLK_PIN [get_bd_pins adc_dclk_ibuf/IBUF_OUT]
+# GATE (Vivado/hardware bring-up): adc_dclk is 125 MHz (RedPitaya sdc_ll: create_clock
+# -period 8.0), but the util_ds_buf IBUF_OUT FREQ_HZ is read-only and defaults to 100 MHz,
+# so validate_bd_design flags a mismatch against clk_wiz PRIM_IN_FREQ (125 MHz). The proper
+# fix is a diff_clock_rtl INTERFACE port carrying CONFIG.FREQ_HZ=125e6 (requires renaming the
+# board_a.xdc adc_dclk pins to the interface's _clk_p/_clk_n), reconciled with the broader
+# BD-wrapper-port <-> board_a.xdc naming pass. The MMCM VCO/phase, the 250 MHz ISERDES bit
+# clock, and IDELAY/BITSLIP tuning are on-hardware bring-up. Deferred to device bring-up.
 
 set mmcm [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz adc_mmcm]
 set_property -dict [list \
@@ -185,8 +192,11 @@ connect_bd_net [get_bd_ports adc_fclk_n] [get_bd_pins adc_fclk_ibuf/IBUF_DS_N]
 connect_bd_net [get_bd_pins adc_fclk_ibuf/IBUF_OUT] [get_bd_pins board_a_top_0/adc_fclk_i]
 
 # ADC data lanes: ch A adc_data_i[1:0], ch B adc_datb_i[1:0]. Each diff lane ->
-# a 1-bit IBUFDS -> the corresponding single-ended board_a_top lane.
+# a 1-bit IBUFDS; the two lanes of a channel are concatenated (xlconcat) so lane l
+# drives bit l of the 2-bit board_a_top bus.
 foreach {bus width} {adc_data_i 2 adc_datb_i 2} {
+    set cat [create_bd_cell -type ip -vlnv xilinx.com:ip:xlconcat ${bus}_cat]
+    set_property CONFIG.NUM_PORTS $width $cat
     for {set l 0} {$l < $width} {incr l} {
         create_bd_port -dir I ${bus}_${l}_p
         create_bd_port -dir I ${bus}_${l}_n
@@ -194,9 +204,9 @@ foreach {bus width} {adc_data_i 2 adc_datb_i 2} {
         set_property CONFIG.C_BUF_TYPE {IBUFDS} $ib
         connect_bd_net [get_bd_ports ${bus}_${l}_p] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_P]
         connect_bd_net [get_bd_ports ${bus}_${l}_n] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_N]
-        connect_bd_net [get_bd_pins ${bus}_${l}_ibuf/IBUF_OUT] \
-                       [get_bd_pins board_a_top_0/${bus}] ;# bit $l of the bus (see xdc)
+        connect_bd_net [get_bd_pins ${bus}_${l}_ibuf/IBUF_OUT] [get_bd_pins ${bus}_cat/In${l}]
     }
+    connect_bd_net [get_bd_pins ${bus}_cat/dout] [get_bd_pins board_a_top_0/${bus}]
 }
 
 # Bit clock forwarded to the ADC (ADDCLKIN) + ADC SPI/control idle outputs.
@@ -213,10 +223,10 @@ connect_bd_net [get_bd_pins board_a_top_0/adc_sdio_io] [get_bd_ports adc_sdio_io
 connect_bd_net [get_bd_pins board_a_top_0/adc_rst_o]   [get_bd_ports adc_rst_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_pdn_o]   [get_bd_ports adc_pdn_o]
 
-# NOTE (Vivado gate): board_a_top.adc_data_i / adc_datb_i are 2-bit buses; the
-# per-lane IBUFDS outputs above must be concatenated (xlconcat) onto them. The
-# 1:1 connect_bd_net in the loop is the skeleton — the device build inserts the
-# xlconcat (or a Verilog wrapper) so lane l drives bit l. See board_a.xdc.
+# NOTE: the two per-channel data lanes are combined via xlconcat above (lane l ->
+# bit l of the 2-bit board_a_top bus). Remaining ISERDES items (BITSLIP alignment,
+# IDELAY tap tuning, the 250 MHz deserializer bit clock from adc_dclk) stay
+# Vivado-synthesis + on-hardware bring-up GATES. See board_a.xdc.
 
 # ============================================================================
 # DAC dual parallel bus -> external ports
