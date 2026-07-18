@@ -10,9 +10,13 @@
 # bitstream (create_project.tcl -> build.tcl, WNS>=0) is a separate GATE run on
 # the device machine.
 #
-# Compiled with -DSIM so sync_io swaps its IBUFDS/OBUFDS for plain wires; the
-# ODDR in dac_interface is supplied by fpga/board_a/sim_primitives.v. The sine
-# LUT (.mem) is copied next to the build so a follow-on `vvp` run is clean.
+# Compiled with -DSIM so sync_io swaps its IBUFDS/OBUFDS for plain wires. The
+# 65-16 (_ll) io needs behavioural stand-ins for the Xilinx hard primitives that
+# iverilog cannot elaborate: ODDR (dac_interface_ll write strobes) from
+# fpga/board_a/sim_primitives.v, and ISERDESE2/IDELAYE2/IDELAYCTRL (adc_deserial_ll)
+# from red-pitiya-feedback-controller/rtl/io/sim_primitives_ll.v. Neither file is
+# ever added to the Vivado project — synthesis binds the real UNISIM primitives.
+# The sine LUT (.mem) is copied next to the build so a follow-on `vvp` run is clean.
 #
 set -euo pipefail
 
@@ -35,9 +39,9 @@ SRCS=(
     "${HERE}/board_a_top.v"
     "${HERE}/board_a_regs.v"
     "${HERE}/sim_primitives.v"
-    "${RTL}/io/adc_interface.v"
-    "${RTL}/io/sign_extend_14to16.v"
-    "${RTL}/io/dac_interface.v"
+    "${RTL}/io/sim_primitives_ll.v"
+    "${RTL}/io/adc_deserial_ll.v"
+    "${RTL}/io/dac_interface_ll.v"
     "${RTL}/measurement/lock_in.v"
     "${RTL}/feedback/pid_controller.v"
     "${RTL}/dsp/nco_summer.v"

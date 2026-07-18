@@ -9,14 +9,18 @@
 #   0x40000000  board_a_top/S_AXI  (register bank, 4K)
 #   0x40010000  streaming BRAM     (32K; 1024 records x 7 x 4 = 28672 bytes)
 #
-# Clocking: adc_clk_p/n -> IBUFDS -> BUFG -> 125 MHz fabric clock, drives the
-# whole PL and the AXI bus (FCLK_CLK0 enabled but unused for logic).
+# Clocking (65-16 TI, WP-BD-A-IO): the ADC bit clock adc_dclk (Y6/Y7) -> IBUFDS ->
+# MMCM (clk_wiz) produces the 125 MHz fabric clock (drives the whole PL + AXI), the
+# 200 MHz IDELAYCTRL reference (adc_refclk), and the deserializer bit clock. The ADC
+# frame clock adc_fclk (Y8/Y9) -> IBUFDS -> board_a_top.adc_fclk_i. Each ADC data
+# lane (adc_data_i[1:0], adc_datb_i[1:0]) -> IBUFDS -> board_a_top single-ended lane.
 #
-# 65-16 TI I/O front-end caveat: adc_dat_a/adc_dat_b are the reused parallel ADC
-# bus and dac_dat/dac_sel/dac_rst the reused interleaved DAC bus (125-14 models).
-# The 65-16 serial-LVDS ADC deserializer + dual-DAC driver are a device gate (see
-# board_a.xdc header); this BD composes the reusable top against the current io
-# contract so the rest of the design (regs, lanes, streaming, sync) is buildable.
+# 65-16 TI I/O front-end: the io blocks are the merged 65-16 (_ll) models —
+# adc_deserial_ll (serial-LVDS 16-bit ADC + ISERDES) and dac_interface_ll (dual
+# 14-bit parallel DAC). The exact MMCM parameters (VCO, phase), the ISERDES
+# bit-alignment (BITSLIP/IDELAY taps), and the adc_dclk->fabric CDC constraint are
+# Vivado-synthesis + on-hardware bring-up GATES; the cells/ports below are the
+# prepared skeleton that the device build tunes.
 
 set bd_name "system"
 
@@ -28,20 +32,33 @@ create_bd_design $bd_name
 current_bd_design $bd_name
 
 # ============================================================================
-# Clocking: ADC clock -> IBUFDS -> BUFG -> fabric clock
+# Clocking: ADC bit clock (adc_dclk) -> IBUFDS -> MMCM (clk_wiz)
+#   clk_out1 = 125 MHz fabric clock (CLK_PIN, drives PL + AXI)
+#   clk_out2 = 200 MHz IDELAYCTRL reference (adc_refclk -> board_a_top)
+# The IBUFDS output (buffered bit clock) also feeds board_a_top.adc_dclk_i so the
+# deserializer captures on the same bit clock. MMCM VCO/phase = Vivado gate.
 # ============================================================================
-create_bd_port -dir I adc_clk_p
-create_bd_port -dir I adc_clk_n
+create_bd_port -dir I adc_dclk_p
+create_bd_port -dir I adc_dclk_n
 
-set ibufds [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_clk_ibuf]
-set_property CONFIG.C_BUF_TYPE {IBUFDS} $ibufds
-connect_bd_net [get_bd_ports adc_clk_p] [get_bd_pins adc_clk_ibuf/IBUF_DS_P]
-connect_bd_net [get_bd_ports adc_clk_n] [get_bd_pins adc_clk_ibuf/IBUF_DS_N]
+set dclk_ibuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_dclk_ibuf]
+set_property CONFIG.C_BUF_TYPE {IBUFDS} $dclk_ibuf
+connect_bd_net [get_bd_ports adc_dclk_p] [get_bd_pins adc_dclk_ibuf/IBUF_DS_P]
+connect_bd_net [get_bd_ports adc_dclk_n] [get_bd_pins adc_dclk_ibuf/IBUF_DS_N]
+set DCLK_PIN [get_bd_pins adc_dclk_ibuf/IBUF_OUT]
 
-set bufg [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_clk_bufg]
-set_property CONFIG.C_BUF_TYPE {BUFG} $bufg
-connect_bd_net [get_bd_pins adc_clk_ibuf/IBUF_OUT] [get_bd_pins adc_clk_bufg/BUFG_I]
-set CLK_PIN [get_bd_pins adc_clk_bufg/BUFG_O]
+set mmcm [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz adc_mmcm]
+set_property -dict [list \
+    CONFIG.PRIM_IN_FREQ {125.000} \
+    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {125.000} \
+    CONFIG.CLKOUT2_USED {true} \
+    CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {200.000} \
+    CONFIG.USE_LOCKED {false} \
+    CONFIG.USE_RESET {false} \
+] $mmcm
+connect_bd_net $DCLK_PIN [get_bd_pins adc_mmcm/clk_in1]
+set CLK_PIN     [get_bd_pins adc_mmcm/clk_out1]   ;# 125 MHz fabric
+set REFCLK_PIN  [get_bd_pins adc_mmcm/clk_out2]   ;# 200 MHz IDELAYCTRL ref
 
 # ============================================================================
 # Zynq Processing System (7020)
@@ -150,25 +167,70 @@ connect_bd_net [get_bd_pins board_a_top_0/stream_bram_addr] [get_bd_pins blk_mem
 connect_bd_net [get_bd_pins board_a_top_0/stream_bram_data] [get_bd_pins blk_mem_sb/dinb]
 
 # ============================================================================
-# External I/O ports -> board_a_top
+# ADC serial-LVDS front-end -> board_a_top
+#   The buffered bit clock (DCLK_PIN) and MMCM 200 MHz ref (REFCLK_PIN) feed the
+#   deserializer directly. adc_fclk (Y8/Y9) and the 4 data lanes each go through
+#   an IBUFDS to a single-ended board_a_top input. adc_dclk_o is forwarded out.
 # ============================================================================
-# ADC parallel data (reused 125-14 model; see 65-16 gate caveat above)
-create_bd_port -dir I -from 13 -to 0 adc_dat_a
-create_bd_port -dir I -from 13 -to 0 adc_dat_b
-connect_bd_net [get_bd_ports adc_dat_a] [get_bd_pins board_a_top_0/adc_dat_a]
-connect_bd_net [get_bd_ports adc_dat_b] [get_bd_pins board_a_top_0/adc_dat_b]
+connect_bd_net $DCLK_PIN    [get_bd_pins board_a_top_0/adc_dclk_i]
+connect_bd_net $REFCLK_PIN  [get_bd_pins board_a_top_0/adc_refclk]
 
-# DAC interleaved bus
-create_bd_port -dir O -from 13 -to 0 dac_dat
-create_bd_port -dir O dac_wrt
-create_bd_port -dir O dac_sel
+# ADC frame clock (adc_fclk) diff input -> IBUFDS -> board_a_top.adc_fclk_i
+create_bd_port -dir I adc_fclk_p
+create_bd_port -dir I adc_fclk_n
+set fclk_ibuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_fclk_ibuf]
+set_property CONFIG.C_BUF_TYPE {IBUFDS} $fclk_ibuf
+connect_bd_net [get_bd_ports adc_fclk_p] [get_bd_pins adc_fclk_ibuf/IBUF_DS_P]
+connect_bd_net [get_bd_ports adc_fclk_n] [get_bd_pins adc_fclk_ibuf/IBUF_DS_N]
+connect_bd_net [get_bd_pins adc_fclk_ibuf/IBUF_OUT] [get_bd_pins board_a_top_0/adc_fclk_i]
+
+# ADC data lanes: ch A adc_data_i[1:0], ch B adc_datb_i[1:0]. Each diff lane ->
+# a 1-bit IBUFDS -> the corresponding single-ended board_a_top lane.
+foreach {bus width} {adc_data_i 2 adc_datb_i 2} {
+    for {set l 0} {$l < $width} {incr l} {
+        create_bd_port -dir I ${bus}_${l}_p
+        create_bd_port -dir I ${bus}_${l}_n
+        set ib [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf ${bus}_${l}_ibuf]
+        set_property CONFIG.C_BUF_TYPE {IBUFDS} $ib
+        connect_bd_net [get_bd_ports ${bus}_${l}_p] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_P]
+        connect_bd_net [get_bd_ports ${bus}_${l}_n] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_N]
+        connect_bd_net [get_bd_pins ${bus}_${l}_ibuf/IBUF_OUT] \
+                       [get_bd_pins board_a_top_0/${bus}] ;# bit $l of the bus (see xdc)
+    }
+}
+
+# Bit clock forwarded to the ADC (ADDCLKIN) + ADC SPI/control idle outputs.
+create_bd_port -dir O adc_dclk_o
+create_bd_port -dir O adc_sen_o
+create_bd_port -dir O adc_sclk_o
+create_bd_port -dir IO adc_sdio_io
+create_bd_port -dir O adc_rst_o
+create_bd_port -dir O adc_pdn_o
+connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o]  [get_bd_ports adc_dclk_o]
+connect_bd_net [get_bd_pins board_a_top_0/adc_sen_o]   [get_bd_ports adc_sen_o]
+connect_bd_net [get_bd_pins board_a_top_0/adc_sclk_o]  [get_bd_ports adc_sclk_o]
+connect_bd_net [get_bd_pins board_a_top_0/adc_sdio_io] [get_bd_ports adc_sdio_io]
+connect_bd_net [get_bd_pins board_a_top_0/adc_rst_o]   [get_bd_ports adc_rst_o]
+connect_bd_net [get_bd_pins board_a_top_0/adc_pdn_o]   [get_bd_ports adc_pdn_o]
+
+# NOTE (Vivado gate): board_a_top.adc_data_i / adc_datb_i are 2-bit buses; the
+# per-lane IBUFDS outputs above must be concatenated (xlconcat) onto them. The
+# 1:1 connect_bd_net in the loop is the skeleton — the device build inserts the
+# xlconcat (or a Verilog wrapper) so lane l drives bit l. See board_a.xdc.
+
+# ============================================================================
+# DAC dual parallel bus -> external ports
+# ============================================================================
+create_bd_port -dir O -from 13 -to 0 dac_data_o
+create_bd_port -dir O -from 13 -to 0 dac_datb_o
+create_bd_port -dir O dac_wrta_o
+create_bd_port -dir O dac_wrtb_o
 create_bd_port -dir O dac_clk_o
-create_bd_port -dir O dac_rst
-connect_bd_net [get_bd_pins board_a_top_0/dac_dat]   [get_bd_ports dac_dat]
-connect_bd_net [get_bd_pins board_a_top_0/dac_wrt]   [get_bd_ports dac_wrt]
-connect_bd_net [get_bd_pins board_a_top_0/dac_sel]   [get_bd_ports dac_sel]
-connect_bd_net [get_bd_pins board_a_top_0/dac_clk_o] [get_bd_ports dac_clk_o]
-connect_bd_net [get_bd_pins board_a_top_0/dac_rst]   [get_bd_ports dac_rst]
+connect_bd_net [get_bd_pins board_a_top_0/dac_data_o] [get_bd_ports dac_data_o]
+connect_bd_net [get_bd_pins board_a_top_0/dac_datb_o] [get_bd_ports dac_datb_o]
+connect_bd_net [get_bd_pins board_a_top_0/dac_wrta_o] [get_bd_ports dac_wrta_o]
+connect_bd_net [get_bd_pins board_a_top_0/dac_wrtb_o] [get_bd_ports dac_wrtb_o]
+connect_bd_net [get_bd_pins board_a_top_0/dac_clk_o]  [get_bd_ports dac_clk_o]
 
 # DAISY / S1-S2 slave sync pair
 create_bd_port -dir O daisy_p_o
