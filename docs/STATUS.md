@@ -7,6 +7,13 @@ the orchestrator reconciles here. States: `ready` · `claimed` · `in-progress` 
 _Initialized 2026-07-17 at GATE-1 (interfaces frozen). No package has been claimed yet — this is the
 handoff state._
 
+**2026-07-18 execution note.** Framework `red-pitiya-feedback-controller` imported as a git submodule at
+`./red-pitiya-feedback-controller/` (it was absent; exists on GitHub). Local baseline **verified green**
+(`scripts/check_all.sh`: codegen `--check` synced, 20 py tests, 16/16 Icarus sims). `lock_in` is built +
+sim-tested upstream (A1 resolved: I/Q = int32) — the remaining lock_in work is a 62.5 MS/s adaptation
+(folds into WP-ADCFS) + on-silicon on-band verify, **not** a from-scratch build. See `DECISIONS.md`
+execution log. Batch 0 is unblocked and ready to dispatch; all states below unchanged.
+
 | Package | State | Owner | Branch | Last update | Evidence |
 |---------|-------|-------|--------|-------------|----------|
 | WP-SPEC | ready | — | — | 2026-07-17 init | — |

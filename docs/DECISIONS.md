@@ -81,7 +81,46 @@ device-connected machine (all Vivado/hardware steps are gates).
 ---
 
 ## Open assumptions to confirm
-- **A1** — `lock_in` I/Q output width ≤ int32 (D8; confirm in WP-SPEC).
+- **A1** — `lock_in` I/Q output width ≤ int32 (D8; confirm in WP-SPEC). — **RESOLVED 2026-07-18:**
+  `rtl/measurement/lock_in.v` outputs `i_out`/`q_out`/`error_count` as `signed [31:0]`, `amplitude`
+  `[15:0]`; frozen record dtypes hold, no contract change. See execution log below.
 - **A2** — Two-board sync path: X-channel 2.0 Click Shield (out-of-the-box) vs direct S1/S2 (possible
   secondary-board HW mod). Resolved at Batch-2 hardware bring-up (WP-SYNC notes both).
 - **A3** — EOM controller model (author didn't recall) — needs a linear-V input; confirm at WP-CALIB.
+
+---
+
+## Execution log — 2026-07-18 (handoff start, Claude Code session)
+
+- **Framework acquired.** `red-pitiya-feedback-controller` was **not present** on the device machine
+  (the plan assumed it consumable as-is). Confirmed it exists at
+  `github.com/Moore-Lab/red-pitiya-feedback-controller` (public, `main`) and **imported it as a git
+  submodule** at `./red-pitiya-feedback-controller/` (Lucas: "import as a git module") rather than a
+  loose sibling clone. Consequence for the topology: framework-package workers
+  (WP-ADCFS/FIFO/SYNC/DECOUPLE-STUB) branch the submodule's own remote and open **upstream PRs** from
+  there; the merge stays a gate. INTERFACES §7 framework paths resolve under
+  `red-pitiya-feedback-controller/`.
+- **Local baseline VERIFIED GREEN.** `scripts/check_all.sh` on this machine: codegen `--check` in sync
+  for all 3 specs; 20 python tests pass (regspec engine + host package); **16/16 Icarus sims** pass
+  (incl. `tb_lock_in`, `tb_streaming_buffer`, `tb_sync_io`, `tb_lane_datapath`, `tb_lane_closed_loop`).
+  Toolchain: Python 3.9.5 (numpy 1.26.4, PyYAML, pytest 7.2.1) + Icarus 11.0. Reuse foundation runs
+  here; no hardware touched.
+- **Correction to the handoff premise — lock_in is BUILT + sim-tested, NOT unbuilt.** Framework WP-5 is
+  done (`tb_lock_in` PASS, ~130,000× out-of-band rejection); `rtl/measurement/lock_in.v` conforms to
+  the frozen measurement interface and already carries `sync_reset`/`sync_slave_mode` (Board B master
+  governs Board A's gate). The earlier "lock_in unbuilt even upstream" read came from a stale GitHub
+  status blurb, not the code. **Remaining lock_in work is an adaptation, not a build:** (1) 62.5 MS/s
+  valid-strobe demod — accumulate on the ADC strobe and advance the reference NCO in the ADC-sample
+  domain instead of every 125 MHz cycle (currently `lock_in.v` accumulates every fabric cycle) — this
+  lives inside **WP-ADCFS**; (2) on-silicon on-band verification (lock_in has never run on any hardware;
+  the spin controller doesn't use it) — SCOPE risk #3 becomes its acceptance gate. Final scope
+  structuring (fold into WP-ADCFS vs a dedicated adapt/refine WP) pending Lucas' confirmation.
+- **streaming_buffer confirmed as WP-FIFO assumes.** Framework `rtl/infra/streaming_buffer.v` hard-codes
+  a 4×32-bit spin record `{freq_raw,freq_dec,amp_raw,amp_dec}`; only `DEPTH_LOG2` is parameterized; no
+  `write_count`/`read_count`/`drop_count` (overrun is host-inferred from `sample_count` gaps). Framework
+  STATUS lists record-width parameterization as an open follow-up. WP-FIFO (param `words_per_record`
+  7/6 + hardware drop accounting + overwrite-oldest) is correctly scoped, real work.
+- **Hardware inventory (reachable now).** 1× STEMlab 65-16 TI on the network (IP/hostname TBD — no 65-16
+  config exists on disk yet); 2× 125-14 = the spin-controller's verified pair (master `192.168.8.220`,
+  slave `192.168.8.159`, daemon TCP:9001, SSH-key auth) usable as a live regression baseline; 2nd 65-16
+  arriving later (gates true two-board 65-16 bring-up). Extends A2.
