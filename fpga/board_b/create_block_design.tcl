@@ -21,12 +21,14 @@
 # takes a SINGLE clk/rst_n for both the fabric datapath and its AXI4-Lite slave
 # (no separate S_AXI_ACLK/ARESETN, unlike Board A).
 #
-# 65-16 TI I/O front-end caveat: adc_dat_a/adc_dat_b are the reused parallel ADC
-# bus and dac_dat_a/dac_dat_b are the two 14-bit DAC buses driven straight from
-# dac_sine (Board B does NOT use the interleaved dac_interface). The 65-16
-# serial-LVDS ADC deserializer + dual-DAC driver are a device gate (see
-# board_b.xdc header); this BD composes the reusable top against the current io
-# contract so the rest of the design (regs, lanes, streaming, sync) is buildable.
+# 65-16 TI I/O (WP-BD-B-IO): board_b_top now MERGES the serial-LVDS io — one
+# adc_deserial_ll de-serialises both ADC channels and dac_interface_ll drives the
+# two 14-bit DAC buses, all inside the top. So the ADC/DAC device pins wire
+# STRAIGHT to board_b_top (this BD adds no ADC/DAC front-end IP). The only extra
+# platform clock this needs is the 200 MHz IDELAYCTRL reference (refclk) for the
+# ADC IDELAY calibration; it comes from a clocking wizard off the PS FCLK below.
+# The SERDES regional clocking (BUFIO/BUFR) and IDELAY tap calibration are a
+# Vivado-synthesis + on-hardware bring-up GATE (see adc_deserial_ll.v).
 #
 # Board B is the sync MASTER: master_pulse = z_gate_done is transported on the
 # DAISY-OUT pair and echoed on out_sync_o (scope sync). MASTER vs SLAVE is a
@@ -164,20 +166,34 @@ connect_bd_net [get_bd_pins board_b_top_0/sbuf_bram_addr] [get_bd_pins blk_mem_s
 connect_bd_net [get_bd_pins board_b_top_0/sbuf_bram_data] [get_bd_pins blk_mem_sb/dinb]
 
 # ============================================================================
-# External I/O ports -> board_b_top
+# 200 MHz IDELAYCTRL reference for the ADC deserializer (adc_deserial_ll)
+#   Clocking wizard off the fabric/ADC clock -> refclk. The exact source clock
+#   and MMCM/PLL constraints are a Vivado GATE (see board_b.xdc header).
 # ============================================================================
-# ADC parallel data (reused 125-14 model; see 65-16 gate caveat above)
-#   ch A = z CoM photodiode, ch B = spin photodiode
-create_bd_port -dir I -from 13 -to 0 adc_dat_a
-create_bd_port -dir I -from 13 -to 0 adc_dat_b
-connect_bd_net [get_bd_ports adc_dat_a] [get_bd_pins board_b_top_0/adc_dat_a]
-connect_bd_net [get_bd_ports adc_dat_b] [get_bd_pins board_b_top_0/adc_dat_b]
+set clkwiz [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz clk_wiz_ref]
+set_property -dict [list \
+    CONFIG.PRIM_IN_FREQ {125.000} \
+    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {200.000} \
+    CONFIG.USE_RESET {false} \
+] $clkwiz
+connect_bd_net $CLK_PIN [get_bd_pins clk_wiz_ref/clk_in1]
+connect_bd_net [get_bd_pins clk_wiz_ref/clk_out1] [get_bd_pins board_b_top_0/refclk]
 
-# DAC: two independent 14-bit buses (z -> AOM/piezo ch A, spin -> EOM ch B)
-create_bd_port -dir O -from 13 -to 0 dac_dat_a
-create_bd_port -dir O -from 13 -to 0 dac_dat_b
-connect_bd_net [get_bd_pins board_b_top_0/dac_dat_a] [get_bd_ports dac_dat_a]
-connect_bd_net [get_bd_pins board_b_top_0/dac_dat_b] [get_bd_ports dac_dat_b]
+# ============================================================================
+# External I/O ports -> board_b_top (65-16 TI serial-LVDS io, merged in top)
+# ============================================================================
+# The ADC serial-LVDS data/clock pins, the ADC encode clock, the ADC ctrl/SPI
+# pins, and the dual 14-bit DAC pins are all core ports of board_b_top now
+# (adc_deserial_ll + dac_interface_ll live inside the top). Export them straight
+# to matching external ports so board_b.xdc constrains them by name.
+#   ch A = z CoM photodiode / AOM-piezo, ch B = spin photodiode / EOM.
+foreach io_pin {
+    adc_data_i  adc_datb_i  adc_dclk_i  adc_fclk_i  adc_dclk_o
+    adc_rst_o   adc_pdn_o   adc_sen_o   adc_sclk_o  adc_sdio_io
+    dac_data_o  dac_datb_o  dac_wrta_o  dac_wrtb_o  dac_clk_i
+} {
+    make_bd_pins_external -name $io_pin [get_bd_pins board_b_top_0/$io_pin]
+}
 
 # DAISY / S1-S2 master sync pair (Board B drives the master gate boundary out)
 create_bd_port -dir O daisy_p_o

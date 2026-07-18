@@ -2,20 +2,38 @@
 //
 // board_b_top.v — Board B (MASTER: z CoM + spin) structural top.
 // ============================================================================
-// usphere-feedback-controller / WP-BD-B. Wires the generated AXI register bank
-// (board_b_regs.v) to two control lanes plus the shared streaming/sync/decouple
-// infra, all reusing the red-pitiya-feedback-controller RTL library unchanged:
+// usphere-feedback-controller / WP-BD-B + WP-BD-B-IO. Wires the generated AXI
+// register bank (board_b_regs.v) to two control lanes plus the shared
+// streaming/sync/decouple infra, all reusing the red-pitiya-feedback-controller
+// RTL library unchanged:
 //
-//   z  CoM lane  : adc_interface -> lock_in -> pid -> nco_summer -> dac_sine   (-> AOM/piezo, ch A)
-//   spin    lane : adc_interface -> freq_counter -> lock_acquisition
+//   z  CoM lane  : adc_deserial_ll -> lock_in -> pid -> nco_summer -> dac_sine  (-> AOM/piezo, ch A)
+//   spin    lane : adc_deserial_ll -> freq_counter -> lock_acquisition
 //                                -> pid -> nco_summer -> dac_sine              (-> EOM,        ch B)
 //   infra        : streaming_buffer (WORDS_PER_RECORD = 6, INTERFACES §3),
 //                  sync_io (Board B = MASTER), decouple (BYPASS stub).
 //
+// 65-16 TI (Z20_ll) I/O (WP-BD-B-IO). The framework's 125-14 parallel-CMOS ADC
+// (adc_interface + sign_extend_14to16) and offset-binary DAC assign are REPLACED
+// by the merged 65-16 serial-LVDS io:
+//   * ONE adc_deserial_ll de-serialises BOTH channels: ch A serial lanes
+//     (adc_data_i) -> adc_a -> z lock-in lane; ch B (adc_datb_i) -> adc_b ->
+//     spin freq-counter lane. The 65-16 ADC is native 16-bit signed, so there is
+//     NO sign_extend_14to16 — adc_a/adc_b feed the 16-bit lanes directly.
+//   * dac_interface_ll drives the two independent 14-bit parallel DAC buses
+//     (dac_data_o / dac_datb_o) with their own DDR write strobes (dac_wrta_o /
+//     dac_wrtb_o); it does the signed -> offset-binary conversion internally, so
+//     the top hands it the raw signed dac_sine outputs.
+//
 // This module is the PL "core"; the block design provides the PS7, the AXI
-// interconnect, the ADC/DAC front-end (IBUFDS/ISERDES + clocking) and the two
-// AXI-BRAM controllers whose BRAMs the register bank and the streaming buffer
-// read/write. The board_b.xdc constrains the wrapper's device pins (Z20_ll).
+// interconnect, the ADC encode/reference clocking (the 200 MHz IDELAYCTRL refclk
+// and the ADC-encode clock come from a BD clocking-wizard/MMCM — a Vivado GATE),
+// and the two AXI-BRAM controllers whose BRAMs the register bank and the
+// streaming buffer read/write. The board_b.xdc constrains the wrapper's device
+// pins (Z20_ll). The differential ADC data/clock device pins are buffered
+// (IBUFDS) and the ADC-encode clock forwarded (OBUFDS) inside this top; the SERDES
+// regional clocking (BUFIO/BUFR/MMCM phasing) and IDELAY tap calibration are a
+// Vivado-synthesis + on-hardware bring-up GATE (see adc_deserial_ll.v).
 //
 // TWO CLOCK DOMAINS (INTERFACES §8) — realised as ONE physical 125 MHz fabric
 // clock with a 62.5 MS/s ADC valid-strobe (WP-ADCFS). Build with:
@@ -42,14 +60,33 @@ module board_b_top (
     input  wire         clk,           // 125 MHz fabric/DAC clock (BD: ADC-derived BUFG)
     input  wire         rst_n,         // active-low sync reset (BD proc_sys_reset)
 
-    // --- ADC parallel samples from BD front-end (z = ch A, spin = ch B) ---
-    // 14-bit two's-complement, already de-serialised & MSB-corrected upstream.
-    input  wire signed [13:0] adc_dat_a,   // z CoM photodiode
-    input  wire signed [13:0] adc_dat_b,   // spin photodiode
+    // --- 65-16 TI serial-LVDS ADC device pins (Z20_ll; board_b.xdc) ---------
+    // Two LVDS data lanes per channel + the ADC's DDR data clock (DCO) and frame
+    // clock (FR). Each port is a differential pair {[*][0]=n, [*][1]=p}, matching
+    // the board pinout. adc_dclk_o (ADDCLKIN) is the encode clock the FPGA
+    // forwards to the ADC. z = ch A (adc_data_i), spin = ch B (adc_datb_i).
+    input  wire [1:0]   adc_data_i [0:1],   // ch A (z-PD) : [lane]{n,p}
+    input  wire [1:0]   adc_datb_i [0:1],   // ch B (spin) : [lane]{n,p}
+    input  wire [1:0]   adc_dclk_i,         // ADC DDR bit clock (DCO) {n,p}
+    input  wire [1:0]   adc_fclk_i,         // ADC frame/word clock (FR) {n,p}
+    output wire [1:0]   adc_dclk_o,         // ADC encode clock (ADDCLKIN) {n,p}
 
-    // --- DAC parallel outputs (offset-binary) to BD front-end ---
-    output wire [13:0]  dac_dat_a,     // z    -> AOM / piezo drive
-    output wire [13:0]  dac_dat_b,     // spin -> EOM drive
+    // 200 MHz IDELAYCTRL reference (BD clocking-wizard/MMCM output; Vivado GATE).
+    input  wire         refclk,
+
+    // --- 65-16 TI ADC control + SPI config (LTC2185-style; bring-up GATE) ----
+    output wire         adc_rst_o,     // ADC_RESET (active-high)
+    output wire         adc_pdn_o,     // ADC_PDN   (power-down)
+    output wire         adc_sen_o,     // ADC_SEN   (SPI select, active-low)
+    output wire         adc_sclk_o,    // ADC_SCLK
+    inout  wire         adc_sdio_io,   // ADC_SDIO
+
+    // --- 65-16 TI dual 14-bit parallel DAC device pins (Z20_ll; board_b.xdc) -
+    output wire [13:0]  dac_data_o,    // ch A : z    -> AOM / piezo drive
+    output wire [13:0]  dac_datb_o,    // ch B : spin -> EOM drive
+    output wire         dac_wrta_o,    // ch A DDR write strobe
+    output wire         dac_wrtb_o,    // ch B DDR write strobe
+    input  wire         dac_clk_i,     // FPGA-DAC clock pin (strobe phasing: GATE)
 
     // --- DAISY / SATA multi-board sync (Board B = MASTER out) ---
     output wire         daisy_p_o,
@@ -200,29 +237,73 @@ module board_b_top (
     );
 
     // ========================================================================
-    // ADC front-end (WP-ADCFS): 62.5 MS/s valid-strobe capture of both PDs.
-    // ch A = z CoM photodiode, ch B = spin photodiode.
+    // ADC front-end (WP-BD-B-IO / WP-ADCFS): 65-16 TI serial-LVDS deserializer.
+    // ONE adc_deserial_ll de-serialises BOTH channels at 62.5 MS/s and emits
+    // native 16-bit SIGNED samples + adc_valid. ch A = z CoM photodiode, ch B =
+    // spin photodiode. No sign_extend — the 65-16 ADC delivers 16 bits.
     // ========================================================================
-    wire signed [13:0] adc_a, adc_b;
+    wire adc_rst = ~rst_n;   // adc_deserial_ll RST is active-high async
+
+    // Differential ADC data/clock pins -> single-ended nets the deserializer
+    // consumes. In sim (-DSIM) take the p-side directly (same pattern sync_io.v
+    // uses for its daisy IBUFDS); in synthesis instantiate the real IBUFDS.
+    // GATE: on hardware the bit/frame clocks route through BUFIO/BUFR and the
+    // IDELAY taps are calibrated at bring-up (see adc_deserial_ll.v).
+    wire [1:0] adc_a_lanes;   // ch A: {lane1, lane0} single-ended
+    wire [1:0] adc_b_lanes;   // ch B: {lane1, lane0} single-ended
+    wire       adc_dclk;      // ADC DDR bit clock  (single-ended)
+    wire       adc_fclk;      // ADC frame/word clk (single-ended)
+`ifdef SIM
+    assign adc_a_lanes = {adc_data_i[1][1], adc_data_i[0][1]};
+    assign adc_b_lanes = {adc_datb_i[1][1], adc_datb_i[0][1]};
+    assign adc_dclk    = adc_dclk_i[1];
+    assign adc_fclk    = adc_fclk_i[1];
+    // Forward the fabric clock as the encode-clock placeholder (real ADC-encode
+    // clock comes from the BD MMCM — Vivado GATE).
+    assign adc_dclk_o  = {~clk, clk};   // {n, p}
+`else
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_ada0 (.I(adc_data_i[0][1]), .IB(adc_data_i[0][0]), .O(adc_a_lanes[0]));
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_ada1 (.I(adc_data_i[1][1]), .IB(adc_data_i[1][0]), .O(adc_a_lanes[1]));
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_adb0 (.I(adc_datb_i[0][1]), .IB(adc_datb_i[0][0]), .O(adc_b_lanes[0]));
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_adb1 (.I(adc_datb_i[1][1]), .IB(adc_datb_i[1][0]), .O(adc_b_lanes[1]));
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_dclk (.I(adc_dclk_i[1]),    .IB(adc_dclk_i[0]),    .O(adc_dclk));
+    IBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) ibuf_fclk (.I(adc_fclk_i[1]),    .IB(adc_fclk_i[0]),    .O(adc_fclk));
+    OBUFDS #(.IOSTANDARD("DIFF_SSTL18_I")) obuf_dclk (.I(clk), .O(adc_dclk_o[1]), .OB(adc_dclk_o[0]));
+`endif
+
+    wire signed [15:0] adc_a, adc_b;
     wire               adc_valid;
 
-    adc_interface u_adc (
-        .clk       (clk),
-        .adc_dat_a (adc_dat_a),
-        .adc_dat_b (adc_dat_b),
-        .adc_a     (adc_a),
-        .adc_b     (adc_b),
-        .adc_valid (adc_valid)
+    adc_deserial_ll u_adc (
+        .rst        (adc_rst),
+        .refclk     (refclk),
+        .adc_dclk   (adc_dclk),
+        .adc_fclk   (adc_fclk),
+        .adc_data_i (adc_a_lanes),
+        .adc_datb_i (adc_b_lanes),
+        .adc_a      (adc_a),        // ch A 16-bit signed -> z lock-in lane
+        .adc_b      (adc_b),        // ch B 16-bit signed -> spin freq-counter lane
+        .adc_valid  (adc_valid)
     );
-    // adc_valid is the 62.5 MS/s sample strobe. lock_in / freq_counter re-derive
-    // the identical strobe from the same build-time ADC_FS parameterization, so
-    // the whole demod datapath runs at the true ADC rate. Exposed for probing.
+    // adc_valid is the 62.5 MS/s sample strobe (adc_fclk domain). lock_in /
+    // freq_counter re-derive the identical strobe from the build-time ADC_FS
+    // parameterization; the deserialized samples cross into the fabric clk domain
+    // at the lane inputs (measurement->control handoff CDC, INTERFACES §8; the
+    // synchroniser sizing is a bring-up GATE). Exposed for probing.
     assign adc_valid_o = adc_valid;
 
-    // Sign-extend 14-bit signed ADC to the 16-bit measurement-block inputs.
-    wire signed [15:0] adc_z16, adc_spin16;
-    sign_extend_14to16 u_sext_z    (.in(adc_a), .out(adc_z16));
-    sign_extend_14to16 u_sext_spin (.in(adc_b), .out(adc_spin16));
+    // 65-16 ADC is native 16-bit signed: feed the samples straight to the 16-bit
+    // measurement blocks (no sign_extend_14to16).
+    wire signed [15:0] adc_z16    = adc_a;    // z CoM lane
+    wire signed [15:0] adc_spin16 = adc_b;    // spin lane
+
+    // ADC control + SPI held at safe static config (LTC2185 defaults). A real SPI
+    // init sequence is a bring-up GATE; v1 relies on ADC power-up defaults.
+    assign adc_rst_o   = 1'b0;     // out of reset
+    assign adc_pdn_o   = 1'b0;     // not powered down
+    assign adc_sen_o   = 1'b1;     // SPI deselected (active-low)
+    assign adc_sclk_o  = 1'b0;
+    assign adc_sdio_io = 1'bz;     // Hi-Z (no SPI transactions in v1)
 
     // ========================================================================
     // z CoM lane: lock_in -> pid -> nco_summer -> dac_sine
@@ -300,8 +381,8 @@ module board_b_top (
         .amplitude   (drive_amplitude_z_w[13:0]),
         .dac_out     (z_dac_out)
     );
-    // signed two's-complement -> offset binary (MSB flip) for the DAC pins.
-    assign dac_dat_a = {~z_dac_out[13], z_dac_out[12:0]};
+    // z_dac_out is the signed drive; the signed -> offset-binary conversion and
+    // pin driving are done by dac_interface_ll (see the DAC back-end below).
 
     // ========================================================================
     // spin lane: freq_counter -> lock_acquisition -> pid -> nco_summer -> dac_sine
@@ -389,7 +470,28 @@ module board_b_top (
         .amplitude   (nco_amplitude_spin_w[13:0]),
         .dac_out     (spin_dac_out)
     );
-    assign dac_dat_b = {~spin_dac_out[13], spin_dac_out[12:0]};
+
+    // ========================================================================
+    // DAC back-end (WP-BD-B-IO): 65-16 TI dual 14-bit parallel DAC driver.
+    // dac_interface_ll takes the raw SIGNED dac_sine outputs and does the
+    // signed -> offset-binary conversion + DDR write strobes internally.
+    //   ch A = z    -> AOM / piezo (dac_data_o / dac_wrta_o)
+    //   ch B = spin -> EOM         (dac_datb_o / dac_wrtb_o)
+    // GATE: the strobe-clock phase (clk_wrt) relative to the data is set at
+    // Vivado + bring-up; here it is the fabric clk.
+    // ========================================================================
+    dac_interface_ll u_dac (
+        .clk        (clk),
+        .clk_wrt    (clk),
+        .rst_n      (rst_n),
+        .dac_a_in   (z_dac_out),
+        .dac_b_in   (spin_dac_out),
+        .dac_data_o (dac_data_o),
+        .dac_datb_o (dac_datb_o),
+        .dac_wrta_o (dac_wrta_o),
+        .dac_wrtb_o (dac_wrtb_o),
+        .dac_rst    (/* internal DAC reset flag — unused */)
+    );
 
     // ========================================================================
     // Decoupling plane — BYPASS stub (INTERFACES §1 "reserved"; decouple_bypass

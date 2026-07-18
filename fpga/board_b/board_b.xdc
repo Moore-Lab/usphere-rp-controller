@@ -6,18 +6,26 @@
 # authoritative board pinout (scratchpad/ref/Z20_ll_board_red_pitaya.xdc) —
 # no invented pins.
 #
-# These constrain the WRAPPER's device ports (the standard Red Pitaya ADC/DAC
-# front-end the block design instantiates).  That front-end de-serialises the
-# LVDS ADC and forwards the 125 MHz fabric clock; board_b_top then consumes the
-# parallel core-boundary nets.  Device-port  ->  board_b_top core-port mapping:
+# These constrain the WRAPPER's device ports.  board_b_top merges the 65-16 TI
+# (Z20_ll) serial-LVDS io directly (WP-BD-B-IO): adc_deserial_ll de-serialises
+# both ADC channels inside the top and dac_interface_ll drives the two DAC buses,
+# so the device pins wire STRAIGHT to board_b_top's core ports (no BD front-end
+# in between).  Device-port  ->  board_b_top core-port mapping:
 #
-#   ADC ch A (z-PD)   adc_data_i[*]   ->  adc_dat_a[13:0]
-#   ADC ch B (spin)   adc_datb_i[*]   ->  adc_dat_b[13:0]
-#   DAC ch A (AOM/z)  dac_data_o[*]   <-  dac_dat_a[13:0]
-#   DAC ch B (EOM)    dac_datb_o[*]   <-  dac_dat_b[13:0]
+#   ADC ch A (z-PD)   adc_data_i[lane][n,p] ->  adc_data_i[0:1] (serial lanes)
+#   ADC ch B (spin)   adc_datb_i[lane][n,p] ->  adc_datb_i[0:1] (serial lanes)
+#   ADC bit clk (DCO) adc_dclk_i[n,p]       ->  adc_dclk_i   (IBUFDS in top)
+#   ADC frame clk(FR) adc_fclk_i[n,p]       ->  adc_fclk_i   (IBUFDS in top)
+#   ADC encode clk    adc_dclk_o[n,p]       <-  adc_dclk_o   (OBUFDS in top; ADDCLKIN)
+#   ADC ctrl + SPI    adc_rst/pdn/sen/sclk_o, adc_sdio_io    (static config; GATE)
+#   DAC ch A (AOM/z)  dac_data_o[13:0] + dac_wrta_o  <-  dac_interface_ll ch A
+#   DAC ch B (EOM)    dac_datb_o[13:0] + dac_wrtb_o  <-  dac_interface_ll ch B
 #   DAISY master-out  daisy_?_o[0]    <-  daisy_p_o / daisy_n_o   (Board B = MASTER)
 #   DAISY in          daisy_?_i[0]    ->  daisy_p_i / daisy_n_i
 #   scope sync        out_sync_o      <-  out_sync_o (master gate strobe)
+#
+# NOTE: the 200 MHz IDELAYCTRL refclk and the ADC-encode clock source are BD
+# clocking-wizard/MMCM outputs (not device pins) — a Vivado GATE.
 #
 # The Vivado bitstream build (synth/impl, WNS >= 0) is a device-machine GATE —
 # prepared here, run by the human.
