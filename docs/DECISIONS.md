@@ -124,3 +124,34 @@ device-connected machine (all Vivado/hardware steps are gates).
   config exists on disk yet); 2× 125-14 = the spin-controller's verified pair (master `192.168.8.220`,
   slave `192.168.8.159`, daemon TCP:9001, SSH-key auth) usable as a live regression baseline; 2nd 65-16
   arriving later (gates true two-board 65-16 bring-up). Extends A2.
+
+### Batch 0 executed (2026-07-18) — 5 workers, isolated worktrees, self-verify + independent review
+- **WP-SPEC — DONE, merged to master (1f66689).** `board_a.yaml` (37 regs) + `board_b.yaml` (41 regs)
+  → generated regfiles/host-py/docs + `fpga/verify_regs.py`; register set == INTERFACES §1 exactly
+  (names/access/fields/const values). Framework submodule untouched. Independent review: ready.
+- **WP-ADCFS — GREEN, awaiting upstream PR gate.** `ADC_FS` parameter (STROBE_DIV) decouples the ADC
+  strobe from the 125 MHz fabric; default `ADC_FS=125e6` bit-identical (16/16 sims), `ADC_FS=62.5e6`
+  lane counts invariant. lock_in/freq_counter now gate on the ADC strobe (the folded lock_in adaptation).
+- **WP-FIFO — GREEN, awaiting upstream PR gate.** `streaming_buffer` parameterized `WORDS_PER_RECORD`
+  (7/A, 6/B), host-written `read_count`, `drop_count`, overwrite-oldest (never stalls), trailing
+  `sample_count` word MSB = sync_flag per §3. Confirmed the ONLY framework instantiator is its own tb
+  → framework CI stays green. The record-layout change is §3-mandated (not a regression).
+- **WP-DECOUPLE-STUB — GREEN, awaiting upstream PR gate.** New `decouple.v` + tb: bit-exact bypass
+  (reset default `decouple_bypass=1`), 2×2 fixed-point product when un-bypassed.
+- **WP-SYNC — BLOCKED on the 65-16 board-definition files.** `tb_sync_io` green but `sync_io.v` is
+  comment-only (RTL bit-identical) and `red_pitaya.xdc` keeps the Gen-1 LOCs (T12/U12/P14/R14,
+  DIFF_HSTL_I_18). The real S1/S2 pin + `xc7z020` retarget cannot be done without an authoritative
+  STEMlab 65-16 TI Vivado board file; deferred to Batch 2 (hardware). `fpga/drc_gen2.tcl` authored for
+  the human to run under Vivado (gate).
+
+### Decisions/assumptions from Batch 0
+- **decouple_coeff fixed-point = Q4.12 signed** (matches PID `pid_gains`, §8). Worker-chosen; the
+  contract left it open. To be **re-frozen when the on-FPGA MIMO plane is activated** (Plane 3, future).
+- **Proposed contract clarifications (frozen-interface change = GATE; NOT yet applied, pending human):**
+  (1) `gate_cycles_com`/`gate_cycles_spin` count **ADC samples** (post-WP-ADCFS strobe domain), not
+  "fabric cycles" — 6250 samples @62.5 MS/s = 100 µs = 10 kSa/s; INTERFACES §1 wording to fix. (2) §7
+  ownership: fold `rtl/measurement/{lock_in,freq_counter}.v` under WP-ADCFS (the lock_in 62.5 MS/s
+  adaptation) — no other package claims them. (3) §1 authoring note: CoM lanes are authored as flat
+  axis-letter register lists, because the framework codegen's `channels:` expansion only substitutes a
+  numeric suffix (`_0/_1`) and would violate the frozen `_x/_y/_z` names. None change any generated
+  code; all are wording/ownership precision.
