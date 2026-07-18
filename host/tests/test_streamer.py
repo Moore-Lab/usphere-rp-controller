@@ -19,16 +19,22 @@ import pytest
 
 # --- path wiring (relative to the worktree layout) ---------------------------
 _HERE = Path(__file__).resolve()
-_HOST_DIR = _HERE.parents[1]              # wt/daq/host
-_REPO = _HERE.parents[2]                  # wt/daq
-_WT = _HERE.parents[3]                    # wt
-_PLUGIN_DIR = _WT / "daq-plugin"          # wt/daq-plugin (usphere-DAQ worktree)
+_HOST_DIR = _HERE.parents[1]              # host/
+_REPO = _HERE.parents[2]                  # usphere-feedback-controller/ (or the isolated worktree)
 _FPGA_A = _REPO / "fpga" / "board_a"
 _FPGA_B = _REPO / "fpga" / "board_b"
 
-for _p in (_HOST_DIR, _PLUGIN_DIR, _FPGA_A, _FPGA_B):
+for _p in (_HOST_DIR, _FPGA_A, _FPGA_B):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
+
+# The RP_FEEDBACK scalar plugin (daq_rp_feedback + daq_core) lives in the usphere-DAQ repo,
+# not here. Best-effort: add it from the isolated-build worktree (../daq-plugin) or the sibling
+# usphere-DAQ checkout (../usphere-DAQ). If not importable, the plugin tests below skip — they
+# are exercised in usphere-DAQ.
+for _cand in (_HERE.parents[3] / "daq-plugin", _REPO.parent / "usphere-DAQ"):
+    if (_cand / "daq_rp_feedback.py").exists() and str(_cand) not in sys.path:
+        sys.path.insert(0, str(_cand))
 
 # rp_optomech is on PYTHONPATH; locate its bundled fake daemon.
 import rp_optomech  # noqa: E402
@@ -47,7 +53,16 @@ from stream_drain import (                             # noqa: E402
 )
 from hdf5_streamer import HDF5Streamer, GROUP_PATH     # noqa: E402
 import h5py                                            # noqa: E402
-import daq_rp_feedback as plugin                       # noqa: E402
+try:
+    import daq_rp_feedback as plugin                   # noqa: E402
+except ImportError:
+    plugin = None
+
+_needs_plugin = pytest.mark.skipif(
+    plugin is None,
+    reason="daq_rp_feedback lives in the usphere-DAQ repo (branch wp/WP-DAQ); "
+           "not present in usphere-feedback-controller — plugin tests run there.",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +235,7 @@ _EXPECTED_KEYS = {
 }
 
 
+@_needs_plugin
 def test_plugin_protocol_surface():
     assert plugin.MODULE_NAME == "RP_FEEDBACK"
     assert isinstance(plugin.DEVICE_NAME, str) and plugin.DEVICE_NAME
@@ -229,11 +245,13 @@ def test_plugin_protocol_surface():
     assert {"host_a", "port_a", "host_b", "port_b"} <= keys
 
 
+@_needs_plugin
 def test_plugin_registered_in_daq_core():
     import daq_core
     assert "daq_rp_feedback" in daq_core._PLUGIN_MODULES
 
 
+@_needs_plugin
 def test_plugin_sim_mode_returns_zero_dict():
     cfg = {f["key"]: f["default"] for f in plugin.CONFIG_FIELDS}
     cfg["simulate"] = "true"
@@ -244,6 +262,7 @@ def test_plugin_sim_mode_returns_zero_dict():
     assert ok is True and isinstance(msg, str)
 
 
+@_needs_plugin
 def test_plugin_unreachable_returns_zero_dict():
     # simulate off, but no daemon at these ports -> every scalar 0.0, no raise
     cfg = {
@@ -258,6 +277,7 @@ def test_plugin_unreachable_returns_zero_dict():
     assert ok is False and isinstance(msg, str)
 
 
+@_needs_plugin
 def test_plugin_reads_live_scalars():
     fake_a = FakeDaemon(regs_a)
     fake_b = FakeDaemon(regs_b)

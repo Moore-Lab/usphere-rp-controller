@@ -159,3 +159,33 @@ device-connected machine (all Vivado/hardware steps are gates).
   axis-letter register lists, because the framework codegen's `channels:` expansion only substitutes a
   numeric suffix (`_0/_1`) and would violate the frozen `_x/_y/_z` names. None change any generated
   code; all are wording/ownership precision.
+
+### Batch 1 executed (2026-07-18) — 3 workers, isolated worktrees, self-verify + independent review
+- **WP-MIMO-HOST — DONE, merged (9983047).** Plane-2 host loop: 4×4 K over [x,y,z,spin], wrap-aware ring
+  drain, drop handshake (write `buffer_read_count`, read `buffer_drop_count`, host `sample_count`-gap).
+  **Review caught an ARCHITECTURE-invariant violation** (the loop wrote `pid_setpoint_spin`, closing a
+  host loop on spin — forbidden by ARCH §55-56/§155-156). **Fixed (8285ccd):** the loop writes only
+  x/y/z setpoints; spin stays a measurement/coupling INPUT only; new test `test_step_never_writes_spin_setpoint`
+  guards it (verified load-bearing). 7 tests pass.
+- **WP-DAQ — DONE (host), merged (62a8921).** Bulk HDF5 streamer (`/beads/rp_stream/board_{a,b}`, frozen
+  dtypes + attrs) + record drain/drop handshake. Post-merge integration fix: `test_streamer.py` had
+  hardcoded the worktree layout for the plugin; now the 5 plugin tests skip cleanly when `daq_rp_feedback`
+  isn't importable (it lives in usphere-DAQ). Master host suite: **13 pass / 5 skip.** The `RP_FEEDBACK`
+  scalar plugin + `daq_core` registration are on branch `wp/WP-DAQ` in **usphere-DAQ** (that repo's merge).
+- **WP-DRIVER — GREEN, on branch `wp/WP-DRIVER` in SIMPLE-AI.** One SIMPLE-AI Layer-2 driver wrapping both
+  boards; §6 surface (actions + status, SI, keyword-only, read_* hit device); sim transport. 36 tests +
+  `mypy --strict` clean. Not merged (SIMPLE-AI holds the user's WIP — human merge).
+- **Follow-ups (minor, non-blocking, to apply on the branches before their merges):** (a) WP-DRIVER schema
+  gains `Range(high=8)` vs Q4.12 true max `7.999755859375` — tighten the bound; (b) `read_drive` uses the
+  ADC LSB scale, not the DAC scale — cosmetic until WP-CALIB; (c) CoM `set_setpoint` unclamped past ±1 V.
+
+### Contract-vs-reality: the streaming host API (§4) — RECONCILE
+Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
+(`StreamReader.drain()`, `reader.consumed`, `board.write_reg`) does **not** exist as written: the framework
+`rp_optomech.StreamReader` models records as whole 32-bit words and **cannot decode the §3 packed 16/32-bit
+records**, and `BoardSession` exposes `write`, not `write_reg`. Each package built its own record-stream
+(MIMO `BoardStream`, DAQ `RecordStream` in `host/stream_drain.py`). **Reconciliation options (open):**
+(A) correct §4 to the built reality — the record-stream + drop handshake live in `host/stream_drain.py`
+(`RecordStream`, `board.write`), and dedup WP-MIMO-HOST to import it (single implementation); or (B) a
+framework PR teaching `rp_optomech.StreamReader` to decode parameterized/packed records + `drain/consumed`
+(keeps §4's original wording, gated upstream). Duplication (two record-stream classes) is tracked either way.

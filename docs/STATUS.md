@@ -23,9 +23,9 @@ execution log. Batch 0 is unblocked and ready to dispatch; all states below unch
 | WP-SYNC | blocked | — | wp/WP-SYNC (fw) | 2026-07-18 | tb_sync_io green but RTL/XDC bit-identical (documentary); **real S1/S2 + xc7z020 retarget needs the 65-16 board-definition files + Vivado (Batch 2)** |
 | WP-BD-A | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
 | WP-BD-B | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
-| WP-MIMO-HOST | in-progress | orch | wp/WP-MIMO-HOST | 2026-07-18 | Batch 1 dispatched (workflow w3wzb9sdt) |
-| WP-DAQ | in-progress | orch | wp/WP-DAQ | 2026-07-18 | Batch 1 dispatched (host + usphere-DAQ plugin) |
-| WP-DRIVER | in-progress | orch | wp/WP-DRIVER | 2026-07-18 | Batch 1 dispatched (SIMPLE-AI driver) |
+| WP-MIMO-HOST | **done** | orch | →master | 2026-07-18 | merged 9983047; 7 tests; fix 8285ccd (host never writes pid_setpoint_spin — ARCH invariant) |
+| WP-DAQ | **done** (host) | orch | host→master | 2026-07-18 | host merged 62a8921 (13 pass/5 plugin-skip); RP_FEEDBACK plugin on wp/WP-DAQ in **usphere-DAQ** — awaiting your merge |
+| WP-DRIVER | in-review | orch | wp/WP-DRIVER (SIMPLE-AI) | 2026-07-18 | green (36 tests + mypy --strict); branch in **SIMPLE-AI** — awaiting your merge |
 | WP-CALIB | blocked | — | — | 2026-07-18 | needs WP-MIMO-HOST, WP-DAQ; commissioning-gated |
 
 ## Batch 0 outcome (2026-07-18)
@@ -34,9 +34,15 @@ WP-DECOUPLE-STUB green + code-complete → **PRs #1/#2/#3 opened** to Moore-Lab/
 awaiting the human review + merge (framework CI runs). WP-SYNC blocked on the 65-16 board-definition
 files (real S1/S2 pin/part retarget can't be done without them). Details in `DECISIONS.md`.
 
-## Batch 1 — in-progress (dispatched 2026-07-18, workflow w3wzb9sdt)
-WP-MIMO-HOST · WP-DAQ · WP-DRIVER — building in isolated worktrees (host loop + HDF5/DAQ + SIMPLE-AI
-driver), no hardware. (WP-BD-A/B still need the four framework merges.)
+## Batch 1 — complete (2026-07-18, workflow w3wzb9sdt)
+All three green. WP-MIMO-HOST + WP-DAQ(host) **merged to master** (full host suite: 13 pass / 5
+plugin-skip). WP-DRIVER (SIMPLE-AI) + the WP-DAQ RP_FEEDBACK plugin (usphere-DAQ) are green on branches
+in **their own repos**, awaiting the human's merge (those repos hold the user's WIP — not auto-merged).
+
+## Next: Batch 2 (block designs, then hardware)
+Only **WP-BD-A/B** remain pre-hardware, and they instantiate the changed framework RTL — so they need
+the four framework PRs (#1–#3 open; WP-SYNC still blocked on 65-16 board files) **merged first**. After
+that: Vivado builds → single-board 65-16 bring-up → two-board (2nd 65-16) → first closed loop per axis.
 
 ## Pending gates
 GATE 2 (plan + workspace review) — awaiting the human. **Upstream framework PRs** (WP-ADCFS/FIFO/
