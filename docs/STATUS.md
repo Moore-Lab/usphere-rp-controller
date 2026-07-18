@@ -24,8 +24,8 @@ execution log. Batch 0 is unblocked and ready to dispatch; all states below unch
 | WP-BD-A | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
 | WP-BD-B | blocked | — | — | 2026-07-18 | needs the 4 framework merges + WP-SPEC(done) |
 | WP-MIMO-HOST | **done** | orch | →master | 2026-07-18 | merged 9983047; 7 tests; fix 8285ccd (host never writes pid_setpoint_spin — ARCH invariant) |
-| WP-DAQ | **done** (host) | orch | host→master | 2026-07-18 | host merged 62a8921 (13 pass/5 plugin-skip); RP_FEEDBACK plugin on wp/WP-DAQ in **usphere-DAQ** — awaiting your merge |
-| WP-DRIVER | in-review | orch | wp/WP-DRIVER (SIMPLE-AI) | 2026-07-18 | green (36 tests + mypy --strict); branch in **SIMPLE-AI** — awaiting your merge |
+| WP-DAQ | **done** (host) | orch | host→master | 2026-07-18 | host merged 62a8921 (13 pass/5 plugin-skip); plugin → **usphere-DAQ PR #1** (awaiting your merge) |
+| WP-DRIVER | in-review | orch | wp/WP-DRIVER (SIMPLE-AI) | 2026-07-18 | green (36 tests + mypy --strict) against your local main; **PR blocked**: driver uses schema features (`StatusField(column=…)`) that are in your UNPUSHED SIMPLE-AI main — push main first, or merge locally |
 | WP-CALIB | blocked | — | — | 2026-07-18 | needs WP-MIMO-HOST, WP-DAQ; commissioning-gated |
 
 ## Batch 0 outcome (2026-07-18)

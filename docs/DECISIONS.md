@@ -172,6 +172,13 @@ device-connected machine (all Vivado/hardware steps are gates).
   hardcoded the worktree layout for the plugin; now the 5 plugin tests skip cleanly when `daq_rp_feedback`
   isn't importable (it lives in usphere-DAQ). Master host suite: **13 pass / 5 skip.** The `RP_FEEDBACK`
   scalar plugin + `daq_core` registration are on branch `wp/WP-DAQ` in **usphere-DAQ** (that repo's merge).
+- **PR handoff (2026-07-18, Lucas: "open PRs in both"):** usphere-DAQ plugin pushed + **PR #1 opened**
+  (clean, 1 commit). SIMPLE-AI driver PR **held**: `wp/WP-DRIVER` is 17 commits ahead of `origin/main`
+  because Lucas' local SIMPLE-AI `main` has 15 unpushed commits, AND the driver depends on schema
+  evolution in those commits (`StatusField(column=…)` — verified: rebuilding on `origin/main` fails with
+  14 mypy errors + a collection error). So the driver cannot PR against `origin/main` until Lucas pushes
+  his SIMPLE-AI main. Branch left green + verified on his local main (36 tests + mypy strict). I did NOT
+  push his unpushed work. Decision pending: push SIMPLE-AI main then PR, or merge the branch locally.
 - **WP-DRIVER — GREEN, on branch `wp/WP-DRIVER` in SIMPLE-AI.** One SIMPLE-AI Layer-2 driver wrapping both
   boards; §6 surface (actions + status, SI, keyword-only, read_* hit device); sim transport. 36 tests +
   `mypy --strict` clean. Not merged (SIMPLE-AI holds the user's WIP — human merge).
