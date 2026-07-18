@@ -22,8 +22,8 @@ execution log. Batch 0 is unblocked and ready to dispatch; all states below unch
 | WP-DECOUPLE-STUB | in-review | — | wp/WP-DECOUPLE-STUB (fw) | 2026-07-18 | green: bit-exact bypass + 2×2 product; Q4.12 coeffs; **awaiting PR gate** |
 | WP-SYNC | in-review | — | wp/WP-SYNC (fw) | 2026-07-18 | **done** — real Z20_ll retarget (daisy V6/W6·U7/V7 out, T5/U5·T9/U10 in, DIFF_SSTL18_I, xc7z020); tb_sync_io 8/8 + check_all green → **PR #4** (+ Vivado DRC gate) |
 | WP-BD-A | **done** | orch | →master | 2026-07-18 | merged 286f0d7; iverilog smoke-elaborates green vs merged framework; top+BD Tcl+xdc; gates: Vivado + **WP-IO-LL** (65-16 serial-ADC/dual-DAC io) |
-| WP-BD-B | **done** | orch | →master | 2026-07-18 | merged c0e4734; elaborates green; top+xdc; **BD Tcl still to author**; gates: Vivado + WP-IO-LL |
-| WP-IO-LL | ready (NEW) | — | — | 2026-07-18 | **new framework package** — retarget `adc_interface` (serial-LVDS 16-bit, ISERDES + frame/data clocks) + `dac_interface` (dual parallel 14-bit + wrt strobes) for the 65-16 TI, modeled on RedPitaya `prj/logic/rtl/red_pitaya_top_ll.sv`. **Required before a routable 65-16 bitstream.** Gated (framework). |
+| WP-BD-B | **done** | orch | →master | 2026-07-18 | top+xdc merged c0e4734; block-design Tcl merged 8b680ef (WP-BD-B-TCL); elaborates green; gates: Vivado + WP-IO-LL io re-wire |
+| WP-IO-LL | in-review | — | wp/WP-IO-LL (fw) | 2026-07-18 | serial-LVDS ADC deserial + dual DAC (adc_deserial_ll/dac_interface_ll), 125-14 default bit-identical; tb PASS (mutation-tested) + check_all 16/16 → **framework PR #5**. Gates: Vivado synth + **on-hw IDELAY/framing bring-up** (topology may need adc366x-style rework) |
 | WP-MIMO-HOST | **done** | orch | →master | 2026-07-18 | merged 9983047; 7 tests; fix 8285ccd (host never writes pid_setpoint_spin — ARCH invariant) |
 | WP-DAQ | **done** (host) | orch | host→master | 2026-07-18 | host merged 62a8921 (13 pass/5 plugin-skip); plugin → **usphere-DAQ PR #1** (awaiting your merge) |
 | WP-DRIVER | **done** | orch | wp/WP-DRIVER (SIMPLE-AI) | 2026-07-18 | rebuilt on pushed origin/main; green (36 tests + mypy --strict clean); → **SIMPLE-AI PR #1** (awaiting your merge) |
@@ -47,11 +47,13 @@ framework's 125-14 io models — the 65-16 TI needs a serial-LVDS ADC (ISERDES) 
 layer → new package **WP-IO-LL** (template: RedPitaya `red_pitaya_top_ll.sv`). WP-BD-B's block-design
 Tcl is also still to author.
 
-## Remaining before a working bitstream / hardware
-1. **WP-IO-LL** (new framework pkg) — the 65-16 serial-ADC/dual-DAC io retarget. **This is the real gap.**
-2. WP-BD-B block-design Tcl; re-wire WP-BD-A/B io once WP-IO-LL lands.
-3. Merge framework PR #4 (WP-SYNC). Then the hardware gates: Vivado bitstream (WNS ≥ 0) → single-board
-   65-16 bring-up (need its IP) → two-board (2nd 65-16) → first closed loop per axis.
+## Remaining — all at the framework-merge / Vivado / hardware gates (software build complete)
+1. **Merge framework PRs #4 (WP-SYNC) + #5 (WP-IO-LL)** — then bump the submodule and **re-wire WP-BD-A/B
+   io** to `adc_deserial_ll`/`dac_interface_ll` (the last software step; gated on #5 merging first).
+2. **Vivado** (device machine): DRC (`drc_gen2.tcl`) → per-board bitstream (`build.tcl`, WNS ≥ 0).
+   WP-IO-LL bring-up: on-hardware IDELAY tap + frame alignment (topology may need adc366x-style rework).
+3. **Hardware**: single-board 65-16 bring-up (**need its IP/hostname**) → two-board sync (**2nd 65-16**)
+   → first closed loop on real optics, per axis → WP-CALIB (coupling matrix; commissioning).
 
 ## Pending gates
 GATE 2 (plan + workspace review) — awaiting the human. **Upstream framework PRs** (WP-ADCFS/FIFO/

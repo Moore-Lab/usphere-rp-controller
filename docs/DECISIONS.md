@@ -225,6 +225,17 @@ device-connected machine (all Vivado/hardware steps are gates).
   `prj/logic/rtl/red_pitaya_top_ll.sv` (the "_ll"/Z20_ll reference in RedPitaya-FPGA). This is the real
   remaining pre-bitstream work; WP-BD-A/B then re-wire their io to it. Not a defect in WP-BD — honestly
   escalated by the workers, who composed against the current frozen io contract and elaborate clean.
+- **WP-IO-LL BUILT (framework PR #5) + WP-BD-B-TCL merged (8b680ef).** `adc_deserial_ll.v` (serial-LVDS
+  2-lane/ch deserialize -> signed 16-bit `adc_a`/`adc_b` + `adc_valid`, same datapath contract) +
+  `dac_interface_ll.v` (dual parallel + wrt strobes); `adc_interface.v` parameterized (125-14 default
+  bit-identical, check_all 16/16). tb uses `sim_primitives_ll.v` (-DSIM behavioral ISERDES/IDELAY --
+  Icarus can't run the real primitives); mutation-tested non-vacuous. **Honest limits (device gate):**
+  (1) ISERDESE2/IDELAYE2 + IDELAY tap tuning are Vivado-synthesis + on-hardware bring-up; (2) the
+  deserializer framing drives `adc_fclk` directly as the ISERDES word clock, whereas RedPitaya's
+  `adc366x_top` serializes fclk as a 5th BITSLIP-aligned lane -- a self-consistent simplification that
+  **may need rework at bring-up**. WP-BD-B block-design Tcl authored (mirrors board_a; BRAM for 6-word
+  records; MASTER sync). **Sequencing:** re-wire WP-BD-A/B io to the `_ll` modules AFTER PR #5 merges +
+  submodule re-bump (avoids coupling the boards to an unmerged branch).
 
 ### Contract-vs-reality: the streaming host API (§4) — RECONCILE
 Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
