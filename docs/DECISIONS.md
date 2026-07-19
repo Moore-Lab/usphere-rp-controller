@@ -282,3 +282,34 @@ records**, and `BoardSession` exposes `write`, not `write_reg`. Each package bui
 (`RecordStream`, `board.write`), and dedup WP-MIMO-HOST to import it (single implementation); or (B) a
 framework PR teaching `rp_optomech.StreamReader` to decode parameterized/packed records + `drain/consumed`
 (keeps §4's original wording, gated upstream). Duplication (two record-stream classes) is tracked either way.
+
+### The 65-16 ADC front-end: three root causes for `meas_mag == 0` (2026-07-19)
+Loopback (DAC1→ADC1, DAC2→ADC2) read `meas_i/q/mag = 0` at every drive level. Investigating the
+board (`192.168.8.137`, ecosystem 2.07, `profiles -i` = **29** = 65-16 TI, `profiles -f` = `z20_125_ll`)
+against RedPitaya's own Release-2025.2 sources found **three independent faults**, any one of which
+alone produces exactly zero:
+
+1. **We held the ADC in reset.** `board_a_top.v:266` drove `adc_rst_o = 1'b1` with the comment
+   "not held in reset (active-low)". That polarity assumption is **wrong**: RedPitaya's working
+   `red_pitaya_top_ll.sv:349` drives `assign adc_rst_o = 1'b0`. The pin is active-high (T17,
+   ADC_RESET). → **must drive 0.** This also wipes fault 3 below every time our bitstream loads.
+2. **We never clocked the ADC.** `board_a_top.v:260` had `assign adc_dclk_o = adc_dclk_i` — looping
+   the ADC's own returned DCO back as its input clock, so the ADC was never given a reference and
+   never serialized. The real chain is: U18 125 MHz → PLL → **500 MHz out to ADDCLKIN**; the DCO that
+   comes *back* clocks the ISERDES. → WP-ADC-FE adopts RedPitaya's `red_pitaya_pll_ll` + `adc366x_top`.
+3. **The ADC needs an SPI configuration that is not its power-on default**, and that config is applied
+   over an **FPGA-resident SPI master** — `/opt/redpitaya/lib/configs/ADC3663-65.xml` writes via
+   `/dev/mem` at `fpga_base 0x40000000` + device offset `0x50`. Registers: `0x00`=1,0 (reset),
+   **`0x07`=0x4B (enable 2-wire / 16-bit mode)**, `0x13`=1,0 (E-FUSE LD), `0x19`=0x10 (FCLK DIV),
+   `0x1B`=0x88 (bit mapper). The 2-wire/16-bit mode is precisely what our 5-lane (frame + 2×2 data)
+   deserializer assumes, so **without it the lane mapping is meaningless.**
+   The SPI master is **not** in RedPitaya's main bitstream (`red_pitaya_top_ll.sv:117`: *"SPI to ADC
+   not instantiated. ADC setup will be done by loading v0.94"*) — it lives in the **v0.94 overlay**,
+   loaded at boot by `mkoverlay.sh v0.94`, after which `startup.sh` runs `rp_power_on -C2`.
+   `0x40000000+0x50` is **our own register base**, so `rp_power_on -C2` cannot be run against our
+   bitstream — it would scribble on our register bank (0x50/0x60 are `meas_*`) instead of the ADC.
+
+**Consequence — the bring-up sequence is now three steps, in this order** (`scripts/adc_reconfig.sh`):
+`mkoverlay.sh v0.94` (restores the SPI master) → `rp_power_on -C2` (configures the ADC) → load our
+`.bin` via the FPGA manager. Our bitstream must keep `adc_rst_o = 0` so the config survives; this is
+the same handoff RedPitaya themselves rely on when their main bitstream replaces v0.94.
