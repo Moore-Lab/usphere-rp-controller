@@ -331,3 +331,23 @@ the scale: **1 Vpp ≈ 15855 counts** (LV gain), i.e. full-scale 16-bit signed �
 WP-CALIB and for sanity-checking `meas_mag` once the lock-in comes alive.
 Keep this as the standing go/no-go: if a future bring-up reads zeros, re-run this reference first to
 separate "our RTL" from "the hardware".
+
+### Measured: ADC Fs = 62.5000 MS/s, and the returned DCO is 250 MHz (not RedPitaya's declared 125)
+Measured on hardware under the known-good RP bitstream: a 100 kHz tone into ADC1, 16384 samples at
+decimation 1, gives **625.000 samples/period → Fs = 62.5000 MS/s exactly**. This confirms the
+`ADC_FS = 62.5e6` used by the lock-in tuning-word math (`tw_for_hz`) and by INTERFACES §8.
+
+That measurement fixes the whole serial chain by arithmetic:
+- 2-wire/16-bit mode ⇒ 2 data lanes per channel ⇒ **8 bits per lane per sample**
+- ISERDESE2 in DDR captures 2 bits per DCO period ⇒ 8 bits = **4 DCO periods per sample**
+- ⇒ **DCO = 4 × 62.5 MHz = 250 MHz** (period **4.000 ns**), and BUFR ÷4 ⇒ 62.5 MHz parallel clock,
+  one sample per parallel cycle (= `adc_dv_o` rate). Frame clock `adc_fclk` = 62.5 MHz (16 ns),
+  which matches the constraint our xdc already carried.
+- ADDCLKIN = PLL CLKOUT0 = **500 MHz = 8 × Fs**; the ADC divides internally (reg `0x19` FCLK DIV).
+
+**Deviation from the reference, deliberately:** RedPitaya's `Z20_ll_board_red_pitaya.xdc:205` declares
+`create_clock -period 8.000 -name adc_dclk [get_ports {adc_dclk_i[1]}]` — 125 MHz, i.e. **2× slow**.
+Harmless in their flow (the ISERDES input paths are IDELAY-tuned rather than closed by static timing),
+but if we copied it the BUFR-derived parallel domain would be analysed as 31.25 MHz and every
+downstream path in the capture domain would receive a 2× slack gift — optimistic constraints that
+close in the tool and fail on silicon. **Our xdc declares the DCO at 4.000 ns.**
