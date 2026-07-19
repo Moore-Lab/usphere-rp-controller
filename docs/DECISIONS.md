@@ -351,3 +351,32 @@ Harmless in their flow (the ISERDES input paths are IDELAY-tuned rather than clo
 but if we copied it the BUFR-derived parallel domain would be analysed as 31.25 MHz and every
 downstream path in the capture domain would receive a 2× slack gift — optimistic constraints that
 close in the tool and fail on silicon. **Our xdc declares the DCO at 4.000 ns.**
+
+### Two further Board-A faults found during WP-ADC-FE (2026-07-19)
+**(a) We were driving an output pin against the board's oscillator.** The old `board_a.xdc`
+constrained `dac_clk_o` — a *forwarded fabric clock output* — onto pin **U18**. On the 65-16, U18
+(FPGA-DAC_CLK) is an **input**: it is the 125 MHz board oscillator, declared `dac_clk_i` in
+`ref/Z20_ll_board_red_pitaya.xdc:59`. So the PL was driving a push-pull output into a live driver.
+This is also the clock the new front-end's PLL needs as its source, and U18 cannot be both — so
+`dac_clk_o` is deleted from the top, the BD and the XDC (the DAC is clocked from the fabric, as
+before, and nothing is forwarded on that pin). Found by the WP-ADC-FE worker, not by the original
+review — it survived every earlier build because an unconstrained-direction conflict is a DRC
+warning, not an error.
+
+**(b) The word-clock → fabric handoff was an unsynchronised CDC.** `adc366x_top` drives
+`adc_dat_o`/`adc_dv_o` in its internal **BUFR word-clock** domain (62.5 MHz, derived from the ADC's
+returned DCO); Board A's fabric runs on **PS FCLK_CLK0** (125 MHz, PS PLL). Those two clocks have
+**different sources and are asynchronous** — the "one CDC at the measurement→control handoff" that
+INTERFACES §8 already mandates. The first WP-ADC-FE cut passed the raw 16-bit buses straight into
+fabric logic, so sample words could tear and the strobe could be sampled metastable. Neither the
+implementer nor the adversarial reviewer flagged it (both were focused on fidelity to the vendor
+reference, which does not have this split because RedPitaya runs its fabric on the ADC clock).
+Fixed by synchronising the *strobe* into the fabric domain and registering the (full-word-stable)
+data on the detected edge, plus `set_max_delay -datapath_only` on the bus — the standard
+stable-data/synced-strobe handoff, not a bit-wise synchroniser on the bus.
+
+**Process note:** the WP-ADC-FE review brief I wrote asserted that `adc_rst_o = 1` was the safe
+value — my own error, written before the hardware investigation. The reviewer contradicted it anyway
+and called the polarity fatal, reasoning from the working-silicon reference rather than from my
+instruction. Worth keeping: briefs carry the author's stale assumptions, so an authority the
+reviewer can check against (here, the vendor top) is worth more than the brief's own claims.
