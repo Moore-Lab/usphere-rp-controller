@@ -77,31 +77,31 @@ set_property -dict {IOSTANDARD LVCMOS33  PACKAGE_PIN U18} [get_ports dac_clk_o] 
 set_property -dict {IOSTANDARD LVCMOS33  PACKAGE_PIN R19} [get_ports dac_wrta_o] ; # DAC_WRT1
 set_property -dict {IOSTANDARD LVCMOS33  PACKAGE_PIN T20} [get_ports dac_wrtb_o] ; # DAC_WRT2
 
-set_property PACKAGE_PIN M19 [get_ports {dac_data_o[ 0]}] ; # DDA0
-set_property PACKAGE_PIN M20 [get_ports {dac_data_o[ 1]}] ; # DDA1
-set_property PACKAGE_PIN L19 [get_ports {dac_data_o[ 2]}] ; # DDA2
-set_property PACKAGE_PIN L20 [get_ports {dac_data_o[ 3]}] ; # DDA3
-set_property PACKAGE_PIN K19 [get_ports {dac_data_o[ 4]}] ; # DDA4
-set_property PACKAGE_PIN J19 [get_ports {dac_data_o[ 5]}] ; # DDA5
-set_property PACKAGE_PIN J20 [get_ports {dac_data_o[ 6]}] ; # DDA6
-set_property PACKAGE_PIN H20 [get_ports {dac_data_o[ 7]}] ; # DDA7
-set_property PACKAGE_PIN G19 [get_ports {dac_data_o[ 8]}] ; # DDA8
-set_property PACKAGE_PIN G20 [get_ports {dac_data_o[ 9]}] ; # DDA9
+set_property PACKAGE_PIN M19 [get_ports {dac_data_o[0]}] ; # DDA0
+set_property PACKAGE_PIN M20 [get_ports {dac_data_o[1]}] ; # DDA1
+set_property PACKAGE_PIN L19 [get_ports {dac_data_o[2]}] ; # DDA2
+set_property PACKAGE_PIN L20 [get_ports {dac_data_o[3]}] ; # DDA3
+set_property PACKAGE_PIN K19 [get_ports {dac_data_o[4]}] ; # DDA4
+set_property PACKAGE_PIN J19 [get_ports {dac_data_o[5]}] ; # DDA5
+set_property PACKAGE_PIN J20 [get_ports {dac_data_o[6]}] ; # DDA6
+set_property PACKAGE_PIN H20 [get_ports {dac_data_o[7]}] ; # DDA7
+set_property PACKAGE_PIN G19 [get_ports {dac_data_o[8]}] ; # DDA8
+set_property PACKAGE_PIN G20 [get_ports {dac_data_o[9]}] ; # DDA9
 set_property PACKAGE_PIN F19 [get_ports {dac_data_o[10]}] ; # DDA10
 set_property PACKAGE_PIN F20 [get_ports {dac_data_o[11]}] ; # DDA11
 set_property PACKAGE_PIN D20 [get_ports {dac_data_o[12]}] ; # DDA12
 set_property PACKAGE_PIN D19 [get_ports {dac_data_o[13]}] ; # DDA13
 
-set_property PACKAGE_PIN P18 [get_ports {dac_datb_o[ 0]}] ; # DDB0
-set_property PACKAGE_PIN R18 [get_ports {dac_datb_o[ 1]}] ; # DDB1
-set_property PACKAGE_PIN R17 [get_ports {dac_datb_o[ 2]}] ; # DDB2
-set_property PACKAGE_PIN Y17 [get_ports {dac_datb_o[ 3]}] ; # DDB3
-set_property PACKAGE_PIN Y18 [get_ports {dac_datb_o[ 4]}] ; # DDB4
-set_property PACKAGE_PIN W18 [get_ports {dac_datb_o[ 5]}] ; # DDB5
-set_property PACKAGE_PIN Y19 [get_ports {dac_datb_o[ 6]}] ; # DDB6
-set_property PACKAGE_PIN U19 [get_ports {dac_datb_o[ 7]}] ; # DDB7
-set_property PACKAGE_PIN V20 [get_ports {dac_datb_o[ 8]}] ; # DDB8
-set_property PACKAGE_PIN W20 [get_ports {dac_datb_o[ 9]}] ; # DDB9
+set_property PACKAGE_PIN P18 [get_ports {dac_datb_o[0]}] ; # DDB0
+set_property PACKAGE_PIN R18 [get_ports {dac_datb_o[1]}] ; # DDB1
+set_property PACKAGE_PIN R17 [get_ports {dac_datb_o[2]}] ; # DDB2
+set_property PACKAGE_PIN Y17 [get_ports {dac_datb_o[3]}] ; # DDB3
+set_property PACKAGE_PIN Y18 [get_ports {dac_datb_o[4]}] ; # DDB4
+set_property PACKAGE_PIN W18 [get_ports {dac_datb_o[5]}] ; # DDB5
+set_property PACKAGE_PIN Y19 [get_ports {dac_datb_o[6]}] ; # DDB6
+set_property PACKAGE_PIN U19 [get_ports {dac_datb_o[7]}] ; # DDB7
+set_property PACKAGE_PIN V20 [get_ports {dac_datb_o[8]}] ; # DDB8
+set_property PACKAGE_PIN W20 [get_ports {dac_datb_o[9]}] ; # DDB9
 set_property PACKAGE_PIN V18 [get_ports {dac_datb_o[10]}] ; # DDB10
 set_property PACKAGE_PIN W19 [get_ports {dac_datb_o[11]}] ; # DDB11
 set_property PACKAGE_PIN U20 [get_ports {dac_datb_o[12]}] ; # DDB12
