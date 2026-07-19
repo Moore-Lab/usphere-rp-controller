@@ -16,7 +16,7 @@
 //
 // Per-CoM-axis lane composition (INTERFACES §1/§2, ARCHITECTURE §1):
 //
-//     adc_deserial_ll -> lock_in -> pid_controller
+//     adc_frontend_ll -> lock_in -> pid_controller
 //                                               |            |
 //                                               v            v
 //                                          (I/Q/mag)     nco_summer -> dac_sine -> dac_interface_ll
@@ -37,20 +37,22 @@
 //                       inert MIMO cross-talk-cancellation stub. Not in any live
 //                       path in v1. The inter-board data lane is reserved/inert.
 //
-// WP-ADCFS (INTERFACES §8): the ADC runs at 62.5 MS/s while the fabric/DAC run at
-// 125 MHz, so lock_in is instantiated with STROBE_DIV=2 (= FABRIC_CLK/ADC_FS =
-// 125e6/62.5e6). adc_deserial_ll exposes adc_valid (the 62.5 MS/s frame strobe);
-// the lock_in demod derives its own ADC-sample strobe from the SAME STROBE_DIV so
-// the demod integrates at the true sample rate.
+// WP-ADCFS (INTERFACES §8): lock_in is instantiated with STROBE_DIV=2 and derives
+// its own ADC-sample strobe internally (it has no strobe input). The front-end's
+// adc_valid is exposed but not consumed — reconciling STROBE_DIV with the real
+// 65-16 deserialized sample rate is a framework change (WP-ADCFS) plus a bring-up
+// measurement, and is deliberately NOT bundled into this front-end swap.
 //
-// 65-16 TI I/O front-end (WP-BD-A-IO): the io blocks are the merged 65-16 (_ll)
-// models — io/adc_deserial_ll (serial-LVDS 16-bit ADC + ISERDES deserializer, ONE
-// instance for both channels: ch A -> x lane, ch B -> y lane) and io/dac_interface_ll
-// (dual 14-bit parallel DAC, per-channel DDR write strobes). The 65-16 ADC is native
-// 16-bit signed, so there is NO sign_extend_14to16. The MMCM/PLL that derives
-// adc_dclk/adc_fclk/adc_refclk off the ADC clock, the ISERDES bit-alignment
-// (BITSLIP/IDELAY taps), and the adc_dclk->fabric CDC constraint are Vivado/BD +
-// on-hardware bring-up GATES (see board_a.xdc header and create_block_design.tcl).
+// 65-16 TI I/O front-end (WP-ADC-FE): the ADC receive path is RedPitaya's PROVEN
+// Z20_ll chain — fpga/board_a/adc_frontend_ll.v wrapping the vendored
+// fpga/board_a/rp_adc/{adc366x_top.sv, red_pitaya_pll_ll.sv, sync.v}. It contains
+// its own PLL, IO buffers, IDELAYCTRL and ISERDES bank, so the block design passes
+// the RAW differential pins straight through (no BD IBUFDS/xlconcat/MMCM). The
+// crucial 65-16 fact: the AD366x does NOT free-run — the FPGA generates a 500 MHz
+// LVDS clock from the U18 board oscillator and drives it INTO the ADC (ADDCLKIN);
+// only then does the ADC return DCO/frame/data. The DAC side is unchanged
+// (io/dac_interface_ll, dual 14-bit parallel + DDR write strobes). The ADC is
+// native 16-bit signed, so there is NO sign_extend_14to16.
 //
 // The full Vivado bitstream (create_project.tcl -> build.tcl, WNS>=0) is a GATE:
 // prepared here as Tcl, run on the device machine. iverilog smoke-elaboration
@@ -70,18 +72,30 @@ module board_a_top #(
     input  wire                          clk,
     input  wire                          rst_n,
 
-    // --- ADC serial-LVDS front-end (adc_deserial_ll; 65-16 TI) ------------------
-    //   2 LVDS data lanes per channel (post-IBUFDS single-ended here); channel A =
-    //   x sensor, channel B = y sensor. adc_dclk_i/adc_fclk_i are the ADC bit/frame
-    //   clocks; adc_refclk is the 200 MHz IDELAYCTRL reference; adc_dclk_o is the
-    //   bit clock forwarded back to the ADC (ADDCLKIN). The PLL/MMCM that derives
-    //   these off the ADC clock is a Vivado/BD gate (see create_block_design.tcl).
-    input  wire [1:0]                    adc_data_i,  // ch A (x) 2 serial LVDS lanes
-    input  wire [1:0]                    adc_datb_i,  // ch B (y) 2 serial LVDS lanes
-    input  wire                          adc_dclk_i,  // ADC DDR bit clock
-    input  wire                          adc_fclk_i,  // ADC frame/word clock (= sample rate)
-    input  wire                          adc_refclk,  // 200 MHz IDELAYCTRL reference (BD MMCM)
-    output wire                          adc_dclk_o,  // bit clock forwarded to ADC (ADDCLKIN)
+    // --- ADC serial-LVDS front-end (adc_frontend_ll; 65-16 TI / Z20_ll) ---------
+    //   The RAW differential pins come straight in — every IBUFDS/OBUFDS/IBUFGDS,
+    //   the PLL and the ISERDES bank now live inside adc_frontend_ll (RTL), not in
+    //   the block design. dac_clk_i (U18) is the board oscillator: it is the ONLY
+    //   clock present before the ADC is running, and it is what the PLL uses to
+    //   GENERATE the 500 MHz ADDCLKIN that makes the ADC serialize at all.
+    //   idelay_refclk is the 200 MHz IDELAYCTRL reference (PS FCLK_CLK1).
+    input  wire                          dac_clk_i,      // U18 board oscillator, 125 MHz
+    input  wire                          idelay_refclk,  // 200 MHz IDELAYCTRL reference
+
+    output wire                          adc_dclk_o_p,   // ADDCLKIN out to the ADC (500 MHz)
+    output wire                          adc_dclk_o_n,
+    input  wire                          adc_dclk_i_p,   // ADC DCO returned = ISERDES bit clock
+    input  wire                          adc_dclk_i_n,
+    input  wire                          adc_fclk_i_p,   // ADC frame clock (serial lane 0)
+    input  wire                          adc_fclk_i_n,
+    input  wire                          adc_data_i_0_p, // ch A (x) lane 0
+    input  wire                          adc_data_i_0_n,
+    input  wire                          adc_data_i_1_p, // ch A (x) lane 1
+    input  wire                          adc_data_i_1_n,
+    input  wire                          adc_datb_i_0_p, // ch B (y) lane 0
+    input  wire                          adc_datb_i_0_n,
+    input  wire                          adc_datb_i_1_p, // ch B (y) lane 1
+    input  wire                          adc_datb_i_1_n,
 
     // --- ADC SPI / control (idle here; a real SPI config master is a BD gate) ---
     output wire                          adc_sen_o,   // SPI chip-select (active-low)
@@ -95,7 +109,10 @@ module board_a_top #(
     output wire [13:0]                   dac_datb_o,  // ch B (y drive)
     output wire                          dac_wrta_o,  // ch A write strobe (DDR)
     output wire                          dac_wrtb_o,  // ch B write strobe (DDR)
-    output wire                          dac_clk_o,   // fabric clock forwarded to DAC (FPGA-DAC_CLK)
+    // NOTE: there is no dac_clk_o. On the 65-16, U18 (FPGA-DAC_CLK) is an INPUT
+    // from the board oscillator (see dac_clk_i above) — the previous revision
+    // drove it as an output, contending with the oscillator. The DAC is clocked
+    // from the fabric internally; nothing is forwarded on that pin.
 
     // --- DAISY / S1-S2 sync pair (sync_io; SLAVE receives Board B's gate boundary) ---
     output wire                          daisy_p_o,
@@ -229,41 +246,62 @@ module board_a_top #(
     );
 
     // =====================================================================
-    // ADC front-end — 65-16 TI serial-LVDS deserializer (adc_deserial_ll)
+    // ADC front-end — RedPitaya's PROVEN Z20_ll receive chain (adc_frontend_ll)
     //
-    // ONE adc_deserial_ll handles BOTH channels: ch A -> x lane, ch B -> y lane.
-    // It emits native 16-bit SIGNED samples (no sign_extend_14to16) plus adc_valid,
-    // the 62.5 MS/s frame strobe. adc_a/adc_b are captured in the adc_dclk domain;
-    // the lanes run in the 125 MHz fabric (clk) domain, so the adc_dclk->clk handoff
-    // is the single measurement CDC (house conventions §8) — that constraint and the
-    // MMCM that makes adc_dclk/adc_fclk/adc_refclk off the ADC clock are Vivado/BD
-    // gates. lock_in still self-derives its STROBE_DIV ADC-sample strobe (unchanged);
-    // adc_valid is exposed for WP-ADCFS.
+    // Replaces the from-scratch adc_deserial_ll, which read zero on hardware: it
+    // assumed the AD366x free-runs and looped the ADC's own returned DCO back out
+    // as ADDCLKIN (assign adc_dclk_o = adc_dclk_i), so nothing ever clocked the
+    // ADC and no lane ever carried data.
+    //
+    // adc_frontend_ll instead does what the vendor top does: PLL off the U18 board
+    // oscillator -> 500 MHz OUT to the ADC (ADDCLKIN) -> the ADC's returned DCO is
+    // the ISERDES bit clock -> 5 lanes (frame + 2x2 data) through IDELAYE2/ISERDESE2
+    // -> self-aligning fabric bitslip -> two 16-bit signed samples + adc_valid.
+    // ONE instance serves BOTH channels: ch A -> x lane, ch B -> y lane. Native
+    // 16-bit signed, so there is no sign_extend_14to16.
+    //
+    // adc_a/adc_b/adc_valid arrive in the deserializer's word-clock domain (derived
+    // from the ADC's DCO), while the lanes run on the 125 MHz PS fabric clock — that
+    // handoff is the design's single measurement CDC (house conventions §8) and is
+    // declared asynchronous in board_a.xdc.
     // =====================================================================
     wire signed [15:0] adc_a, adc_b;   // native 16-bit signed samples (x, y)
-    wire               adc_valid;      // 62.5 MS/s frame strobe (adc_fclk rate)
+    wire               adc_valid;      // deserialized-sample strobe
+    wire               adc_pll_locked;
 
-    adc_deserial_ll #(.IDELAY_VALUE(0)) u_adc (
-        .rst        (~rst_n),          // active-high async reset
-        .refclk     (adc_refclk),      // 200 MHz IDELAYCTRL reference
-        .adc_dclk   (adc_dclk_i),      // DDR bit clock
-        .adc_fclk   (adc_fclk_i),      // frame/word clock (= sample rate)
-        .adc_data_i (adc_data_i),      // ch A lanes -> adc_a (x)
-        .adc_datb_i (adc_datb_i),      // ch B lanes -> adc_b (y)
-        .adc_a      (adc_a),
-        .adc_b      (adc_b),
-        .adc_valid  (adc_valid)
+    adc_frontend_ll u_adc_fe (
+        .clk            (clk),            // config / enable-sequencer clock
+        .rst_n          (rst_n),
+        .idelay_refclk  (idelay_refclk),  // 200 MHz IDELAYCTRL reference (PS FCLK1)
+        .dac_clk_i      (dac_clk_i),      // U18 board oscillator -> PLL
+
+        .adc_dclk_o_p   (adc_dclk_o_p),   // 500 MHz ADDCLKIN out to the ADC
+        .adc_dclk_o_n   (adc_dclk_o_n),
+        .adc_dclk_i_p   (adc_dclk_i_p),   // returned DCO = ISERDES bit clock
+        .adc_dclk_i_n   (adc_dclk_i_n),
+        .adc_fclk_i_p   (adc_fclk_i_p),
+        .adc_fclk_i_n   (adc_fclk_i_n),
+        .adc_data_i_0_p (adc_data_i_0_p),
+        .adc_data_i_0_n (adc_data_i_0_n),
+        .adc_data_i_1_p (adc_data_i_1_p),
+        .adc_data_i_1_n (adc_data_i_1_n),
+        .adc_datb_i_0_p (adc_datb_i_0_p),
+        .adc_datb_i_0_n (adc_datb_i_0_n),
+        .adc_datb_i_1_p (adc_datb_i_1_p),
+        .adc_datb_i_1_n (adc_datb_i_1_n),
+
+        .adc_a          (adc_a),          // -> x lane adc_sample
+        .adc_b          (adc_b),          // -> y lane adc_sample
+        .adc_valid      (adc_valid),      // deserialized-sample strobe
+        .pll_locked     (adc_pll_locked)
     );
 
-    // Forward the bit clock back to the ADC (ADDCLKIN). Real ODDR forwarding / BUFIO
-    // phasing is a Vivado gate; a direct feed suffices for elaboration.
-    assign adc_dclk_o = adc_dclk_i;
-
-    // ADC SPI/control idle defaults (a real SPI config master is a BD gate). Polarity
-    // per ref/Z20_ll xdc; confirmed against the ADC datasheet at bring-up.
-    assign adc_sen_o  = 1'b1;   // chip-select inactive
+    // ADC SPI/control: the ADC is configured over SPI by the PS before the
+    // bitstream's capture path matters, so hold these at their SAFE, NON-DISTURBING
+    // values — do NOT reset or power-cycle an already-configured ADC.
+    assign adc_sen_o  = 1'b1;   // chip-select inactive (SPI bus left alone)
     assign adc_sclk_o = 1'b0;
-    assign adc_rst_o  = 1'b1;   // not held in reset (active-low)
+    assign adc_rst_o  = 1'b1;   // active-low reset released
     assign adc_pdn_o  = 1'b0;   // powered up (power-down deasserted)
 
     // =====================================================================
@@ -355,9 +393,6 @@ module board_a_top #(
         .dac_wrtb_o (dac_wrtb_o),
         .dac_rst    (dac_rst_int)
     );
-
-    // Forward the fabric clock to the DAC (FPGA-DAC_CLK). ODDR forwarding is a gate.
-    assign dac_clk_o = clk;
 
     // =====================================================================
     // Streaming buffer — Board A record, WORDS_PER_RECORD=7 (INTERFACES §3)
@@ -475,12 +510,17 @@ module board_a_top #(
     // Reserved/inert nets kept explicit so intent is unambiguous:
     //   interboard_control  — reserved (inter-board data lane disabled in v1)
     //   scratch             — SW round-trip test register (read back over AXI)
-    //   adc_valid           — exposed 62.5 MS/s frame strobe (lock_in self-derives
-    //                         its own phase-aligned strobe from STROBE_DIV)
+    //   adc_valid           — deserialized-sample strobe from the front-end. lock_in
+    //                         still self-derives its own strobe from STROBE_DIV (it
+    //                         has no strobe input), so this is exposed, not consumed.
+    //                         Reconciling STROBE_DIV with the real 65-16 sample rate
+    //                         is a framework change (WP-ADCFS) + a bring-up gate.
+    //   adc_pll_locked      — ADC front-end PLL lock (candidate status-register bit)
     //   dac_rst_int         — dac_interface_ll internal reset-tracking (no 65-16 pin)
     //   adc_sdio_io         — ADC SPI data (idle; real SPI master is a BD gate)
     //   dec_y_flat/dec_valid_out — decouple outputs, unwired while bypassed
-    wire _unused_ok = &{1'b0, interboard_control, scratch, adc_valid, dac_rst_int,
+    wire _unused_ok = &{1'b0, interboard_control, scratch, adc_valid, adc_pll_locked,
+                        dac_rst_int,
                         adc_sdio_io, dec_y_flat, dec_valid_out,
                         buffer_write_ptr[31:BUF_DEPTH_LOG2]};
 
