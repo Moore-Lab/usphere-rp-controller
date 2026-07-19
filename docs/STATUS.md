@@ -59,3 +59,28 @@ Tcl is also still to author.
 GATE 2 (plan + workspace review) — awaiting the human. **Upstream framework PRs** (WP-ADCFS/FIFO/
 DECOUPLE-STUB) — awaiting the human. Vivado builds, hardware bring-up, first closed loop per axis, and
 calibration remain in force per `PLAN.md`.
+
+## Board A on real silicon — 2026-07-19
+**Bitstream builds, loads, and the register bank is live.** Timing closes (WNS +0.184 / WHS +0.021);
+the `.bit`→byte-swapped `.bin` conversion + FPGA-manager load works (`fpga0 = operating`); `magic`
+reads `0xdeadbeef` and `scratch` round-trips over `/dev/mem` at `0x40000000`. The fix that unlocked
+this was running fabric/AXI on **PS `FCLK_CLK0`** instead of the ADC's DCO (6aefb9f).
+Deploy is now reproducible: `scripts/deploy_board_a.sh <bit> [root@ip]` (43537a6).
+
+**ADC capture: diagnosed, fix in progress (WP-ADC-FE).** Loopback read `meas_mag = 0`; three
+independent root causes found (DECISIONS 2026-07-19), any one sufficient:
+1. `adc_rst_o = 1'b1` **held the ADC in reset** — the pin is active-HIGH; RedPitaya drives `0`.
+2. `assign adc_dclk_o = adc_dclk_i` looped the ADC's own DCO back as its input — the ADC was **never
+   given a reference clock**. Needs U18 → PLL → 500 MHz ADDCLKIN.
+3. The ADC's **2-wire/16-bit mode (SPI reg `0x07`=0x4B) is not the power-on default**, and it is
+   written through an SPI master that lives in RedPitaya's **v0.94 overlay** bitstream, at our own
+   register base. → bring-up must run `scripts/adc_reconfig.sh` (v0.94 → `rp_power_on -C2` → ours).
+
+**Hardware proven good, so the remaining fault is entirely ours:** under RedPitaya's own bitstream a
+1 Vpp 1 kHz sine loops back as a clean ±15855-count sine on **both** channels (noise floor ±50), and
+the sample rate measures **62.5000 MS/s exactly** — confirming `ADC_FS = 62.5e6` and pinning the
+returned DCO at **250 MHz** (we deliberately constrain 4.000 ns, not RedPitaya's 8.000).
+
+**Next:** land WP-ADC-FE (vendored `red_pitaya_pll_ll` + `adc366x_top` + wrapper), correct the two
+items the fix must not miss (`adc_rst_o = 0`; DCO period 4.000), rebuild, deploy via the new ADC
+handoff, and confirm `meas_mag` tracks drive amplitude. Then the same rework for Board B.
