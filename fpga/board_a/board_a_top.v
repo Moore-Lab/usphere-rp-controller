@@ -39,9 +39,14 @@
 //
 // WP-ADCFS (INTERFACES §8): lock_in is instantiated with STROBE_DIV=2 and derives
 // its own ADC-sample strobe internally (it has no strobe input). The front-end's
-// adc_valid is exposed but not consumed — reconciling STROBE_DIV with the real
-// 65-16 deserialized sample rate is a framework change (WP-ADCFS) plus a bring-up
-// measurement, and is deliberately NOT bundled into this front-end swap.
+// adc_valid is exposed but not consumed.
+//
+// THE SAMPLE RATE IS NOT IN DOUBT. Fs was MEASURED on the board (192.168.8.137):
+// a 100 kHz tone captured at decimation 1 under RedPitaya's own bitstream gives
+// 625.000 samples/period => Fs = 62.5000 MS/s EXACTLY, as INTERFACES §8 and the
+// host's tw_for_hz already assume. The fabric therefore runs at 125 MHz with
+// STROBE_DIV = 125e6/62.5e6 = 2, which is CORRECT and self-consistent. Do not
+// "reconcile" STROBE_DIV — there is nothing to reconcile.
 //
 // 65-16 TI I/O front-end (WP-ADC-FE): the ADC receive path is RedPitaya's PROVEN
 // Z20_ll chain — fpga/board_a/adc_frontend_ll.v wrapping the vendored
@@ -97,11 +102,20 @@ module board_a_top #(
     input  wire                          adc_datb_i_1_p, // ch B (y) lane 1
     input  wire                          adc_datb_i_1_n,
 
-    // --- ADC SPI / control (idle here; a real SPI config master is a BD gate) ---
-    output wire                          adc_sen_o,   // SPI chip-select (active-low)
-    output wire                          adc_sclk_o,  // SPI clock
-    inout  wire                          adc_sdio_io, // SPI bidirectional data
-    output wire                          adc_rst_o,   // ADC reset  (active-low)
+    // --- ADC SPI / control ------------------------------------------------------
+    //   This bitstream contains NO SPI master, DELIBERATELY. The AD3663's
+    //   2-wire/16-bit mode (reg 0x07 = 0x4B) is written during the v0.94-overlay
+    //   handoff (scripts/adc_reconfig.sh) and survives into our bitstream — see the
+    //   adc_frontend_ll.v header and the tie-offs below.
+    output wire                          adc_sen_o,   // SPI chip-select (active-low; held inactive)
+    output wire                          adc_sclk_o,  // SPI clock (idle)
+    inout  wire                          adc_sdio_io, // SPI bidirectional data (left alone)
+    // ADC_RESET (pin T17) is ACTIVE HIGH — MEASURED on the board, and RedPitaya's
+    // working red_pitaya_top_ll.sv:349 drives `assign adc_rst_o = 1'b0;` on silicon
+    // that demonstrably captures data. Held DEASSERTED (0) here. The earlier
+    // "active-low" annotation was an unverified guess; driving 1 holds the AD3663
+    // in permanent reset and is the single fatal bug it caused.
+    output wire                          adc_rst_o,   // ADC reset (ACTIVE HIGH; held deasserted)
     output wire                          adc_pdn_o,   // ADC power-down (active-high)
 
     // --- DAC dual parallel bus (dac_interface_ll; 65-16 TI) --------------------
@@ -260,10 +274,13 @@ module board_a_top #(
     // ONE instance serves BOTH channels: ch A -> x lane, ch B -> y lane. Native
     // 16-bit signed, so there is no sign_extend_14to16.
     //
-    // adc_a/adc_b/adc_valid arrive in the deserializer's word-clock domain (derived
-    // from the ADC's DCO), while the lanes run on the 125 MHz PS fabric clock — that
-    // handoff is the design's single measurement CDC (house conventions §8) and is
-    // declared asynchronous in board_a.xdc.
+    // adc_a/adc_b/adc_valid are delivered in THIS 125 MHz PS fabric clock domain.
+    // The deserializer itself runs on its BUFR/4 word clock (62.5 MHz, derived from
+    // the ADC's returned DCO), which is ASYNCHRONOUS to the PS PLL fabric clock;
+    // adc_frontend_ll performs the ping-pong + synchronised-strobe handoff between
+    // them. That handoff is the design's single measurement CDC (house conventions
+    // §8); board_a.xdc declares the domains asynchronous and bounds the data bus
+    // with set_max_delay -datapath_only.
     // =====================================================================
     wire signed [15:0] adc_a, adc_b;   // native 16-bit signed samples (x, y)
     wire               adc_valid;      // deserialized-sample strobe
@@ -296,12 +313,33 @@ module board_a_top #(
         .pll_locked     (adc_pll_locked)
     );
 
-    // ADC SPI/control: the ADC is configured over SPI by the PS before the
-    // bitstream's capture path matters, so hold these at their SAFE, NON-DISTURBING
-    // values — do NOT reset or power-cycle an already-configured ADC.
-    assign adc_sen_o  = 1'b1;   // chip-select inactive (SPI bus left alone)
-    assign adc_sclk_o = 1'b0;
-    assign adc_rst_o  = 1'b1;   // active-low reset released
+    // =====================================================================
+    // ADC SPI / control tie-offs — THE ADC SPI HANDOFF
+    //
+    // Our bitstream deliberately contains NO SPI master, and that is the correct
+    // design, not an omission. The AD3663's 2-wire/16-bit mode (reg 0x07 = 0x4B)
+    // is NOT its power-on default; it is written by an SPI master that lives in
+    // RedPitaya's *v0.94 overlay* bitstream, reached over /dev/mem at fpga_base
+    // 0x40000000 + 0x50 — which is OUR register base, so `rp_power_on -C2` can
+    // never be run against this bitstream. Bring-up therefore runs
+    // scripts/adc_reconfig.sh in the main repo:
+    //     load RedPitaya v0.94 fpga.bit.bin -> rp_power_on -C2 -> load ours.
+    // The ADC RETAINS that configuration across the reconfiguration, which is
+    // exactly why SEN is held deasserted and SDIO is left alone here: nothing in
+    // this design may disturb the register write made during the handoff.
+    //
+    // *** That retention holds ONLY while adc_rst_o stays 0. *** Asserting ADC
+    // reset wipes the configuration and the part stops serializing entirely.
+    //
+    // So: do NOT add an SPI master here. The ADC IS SPI-configured — just not by us.
+    // =====================================================================
+    assign adc_sen_o  = 1'b1;   // chip-select INACTIVE — SPI bus left alone so the
+                                // v0.94-overlay configuration survives untouched
+    assign adc_sclk_o = 1'b0;   // idle; no SPI master in this design (by design)
+    // ADC_RESET is ACTIVE HIGH (measured on hardware; authority:
+    // red_pitaya_top_ll.sv:349 drives 1'b0 on silicon that captures data).
+    // Drive 0 = reset DEASSERTED. Driving 1 holds the AD3663 in permanent reset.
+    assign adc_rst_o  = 1'b0;   // ACTIVE-HIGH reset held deasserted
     assign adc_pdn_o  = 1'b0;   // powered up (power-down deasserted)
 
     // =====================================================================
@@ -510,14 +548,18 @@ module board_a_top #(
     // Reserved/inert nets kept explicit so intent is unambiguous:
     //   interboard_control  — reserved (inter-board data lane disabled in v1)
     //   scratch             — SW round-trip test register (read back over AXI)
-    //   adc_valid           — deserialized-sample strobe from the front-end. lock_in
-    //                         still self-derives its own strobe from STROBE_DIV (it
-    //                         has no strobe input), so this is exposed, not consumed.
-    //                         Reconciling STROBE_DIV with the real 65-16 sample rate
-    //                         is a framework change (WP-ADCFS) + a bring-up gate.
+    //   adc_valid           — deserialized-sample strobe from the front-end, already
+    //                         resynchronised into THIS fabric clock domain by
+    //                         adc_frontend_ll. lock_in self-derives its own strobe
+    //                         from STROBE_DIV (it has no strobe input), so this is
+    //                         exposed, not consumed. That is consistent, not a gap:
+    //                         Fs is MEASURED at 62.5000 MS/s exactly and the fabric
+    //                         is 125 MHz, so STROBE_DIV=2 is the right divider.
     //   adc_pll_locked      — ADC front-end PLL lock (candidate status-register bit)
     //   dac_rst_int         — dac_interface_ll internal reset-tracking (no 65-16 pin)
-    //   adc_sdio_io         — ADC SPI data (idle; real SPI master is a BD gate)
+    //   adc_sdio_io         — ADC SPI data. Idle BY DESIGN: the ADC is configured
+    //                         during the v0.94-overlay handoff (scripts/adc_reconfig.sh)
+    //                         and we must not disturb it. No SPI master belongs here.
     //   dec_y_flat/dec_valid_out — decouple outputs, unwired while bypassed
     wire _unused_ok = &{1'b0, interboard_control, scratch, adc_valid, adc_pll_locked,
                         dac_rst_int,

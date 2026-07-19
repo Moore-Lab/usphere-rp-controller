@@ -44,11 +44,24 @@ set_property PACKAGE_PIN Y9  [get_ports adc_fclk_i_p] ; # ADFCLK_p
 set_property PACKAGE_PIN V10 [get_ports adc_dclk_o_n] ; # ADDCLKIN_n
 set_property PACKAGE_PIN V11 [get_ports adc_dclk_o_p] ; # ADDCLKIN_p
 
-# Returned-DCO bit clock. Period taken VERBATIM from the reference
-# (ref/Z20_ll_board_red_pitaya.xdc: create_clock -period 8.000 -name adc_dclk
-# [get_ports {adc_dclk_i[1]}]). Measure it at bring-up before trusting any
-# timing number derived from it.
-create_clock -name adc_dclk -period 8.000 [get_ports adc_dclk_i_p]
+# Returned-DCO bit clock = 250 MHz (4.000 ns). This is MEASURED, not assumed, and
+# it DELIBERATELY DEVIATES from the reference's 8.000.
+#
+#   Fs was measured on the board (192.168.8.137): a 100 kHz tone captured at
+#   decimation 1 under RedPitaya's own bitstream gives 625.000 samples/period, so
+#   Fs = 62.5000 MS/s EXACTLY (as INTERFACES §8 and the host's tw_for_hz assume).
+#   Arithmetic from there: 2-wire/16-bit mode => 2 data lanes per channel => 8 bits
+#   per lane per sample; ISERDESE2 in DDR captures 2 bits per DCO period => 4 DCO
+#   periods per sample => DCO = 4 x 62.5 MHz = 250 MHz. The BUFR /4 word clock is
+#   then 62.5 MHz = exactly one sample per word-clock cycle = Fs. Self-consistent.
+#
+#   RedPitaya's Z20_ll_board_red_pitaya.xdc:205 declares 8.000. That is harmless in
+#   THEIR flow — their ISERDES inputs are IDELAY-tuned empirically, not closed by
+#   static timing. For us copying it would be actively dangerous: the BUFR-derived
+#   word-clock domain would analyse as 31.25 MHz and every capture-domain path would
+#   be handed a 2x slack gift, i.e. constraints that close in the tool and fail on
+#   silicon. Do not "restore" 8.000 to match the reference.
+create_clock -name adc_dclk -period 4.000 [get_ports adc_dclk_i_p]
 # NOTE: adc_fclk is NOT a create_clock any more. On the real 65-16 it is a serial
 # DATA lane into the ISERDES bank (lane 0 of adc_dat_p_in), not a capture clock —
 # the deserializer uses it as the bitslip alignment pattern. Declaring it as a
@@ -61,16 +74,54 @@ create_clock -name adc_dclk -period 8.000 [get_ports adc_dclk_i_p]
 # -include_generated_clocks is essential on dac_clk: the front-end PLL's outputs
 # (500 MHz ADDCLKIN, 125 MHz -45 deg, 250 MHz) are auto-derived generated clocks
 # and must travel with their master, not fall outside every group.
+# -include_generated_clocks is equally essential on adc_dclk: adc366x_top's BUFR /4
+# (and the BUFG behind par_clk_o) auto-derive the 62.5 MHz word clock from it, and
+# that word clock is the SOURCE domain of the measurement CDC below.
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk_fpga_0] \
     -group [get_clocks -include_generated_clocks clk_fpga_1] \
     -group [get_clocks -include_generated_clocks dac_clk] \
     -group [get_clocks -include_generated_clocks adc_dclk]
 
+############################################################################
+# MEASUREMENT CDC: ADC word clock (62.5 MHz, adc_dclk/4) -> fabric (125 MHz).
+#
+# adc_frontend_ll section 7 crosses this boundary with a ping-pong data buffer
+# plus a 2-FF-synchronised toggle. The clock-group statement above already makes
+# these paths untimed; the exceptions below add back the ONLY two things that
+# actually have to be enforced for the handshake to be sound. (set_max_delay
+# -datapath_only is a path-specific exception and takes precedence over the
+# asynchronous clock group for the paths it covers.)
+#
+# 1. Bound the data-bus skew. Timeline, from the word-clock edge that writes a
+#    buffer (t = 0): the fabric synchroniser costs up to 3 fabric edges, so the
+#    capture register clocks at t <= 24 ns; ping-pong means that buffer is not
+#    rewritten until t = 32 ns. The usable budget is therefore 32 - 24 = 8 ns, so
+#    constrain the bus to one fabric clock period, 8.000 ns. This is comfortably
+#    under one word period (16 ns) as required, and it stops the router from
+#    stretching one bit of the bus past the point where the buffer turns over.
+set_max_delay -datapath_only 8.000 \
+    -from [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/wc_buf?_reg[*]}] \
+    -to   [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/adc_?_reg[*]}]
+
+# 2. False-path the first synchroniser stage. tog_s1 samples the asynchronous
+#    word-clock toggle and is EXPECTED to go metastable; tog_s2 resolves it. The
+#    ASYNC_REG attribute in the RTL keeps the pair in one slice.
+set_false_path -to [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/tog_s1_reg}]
+
+# Same treatment for the IDELAYCTRL reset synchroniser: rstn_ref_s1 samples the
+# fabric-domain rst_n into the 200 MHz IDELAYCTRL reference domain so that
+# IDELAYCTRL.RST is released SYNCHRONOUSLY to REFCLK (UG471), after >= 60 ns of
+# assertion. Its first stage is an intentional async capture.
+set_false_path -to [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/rstn_ref_s1_reg}]
+
 # Lock-in demod multicycle: the NCO phase + I/Q mix/accumulate integrate only on the
 # adc_stb (62.5 MS/s => every other 125 MHz cycle), so the accumulators' intra-fabric
 # paths (phase -> sine-LUT -> multiply -> 64-bit add) have a 2-cycle budget, not 1.
-# (adc_sample arrives from the async ISERDES domain and is already excluded above.)
+# The 62.5 MS/s figure is the MEASURED Fs (see the adc_dclk comment above), so
+# STROBE_DIV=2 against the 125 MHz fabric is exact. Note adc_sample is now a
+# FABRIC-domain signal — adc_frontend_ll resynchronises it — so this is an ordinary
+# intra-clock multicycle, not a cross-domain exception.
 set_multicycle_path 2 -setup -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_i_reg[*]/D}]
 set_multicycle_path 1 -hold  -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_i_reg[*]/D}]
 set_multicycle_path 2 -setup -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_q_reg[*]/D}]
@@ -112,7 +163,12 @@ foreach lane {adc_data_i_0 adc_data_i_1 adc_datb_i_0 adc_datb_i_1 adc_fclk_i} {
 }
 
 ############################################################################
-# ADC control + SPI config (idle in the PL; a real SPI master is a BD gate)
+# ADC control + SPI.
+#   adc_rst_o (T17) is ACTIVE HIGH — measured on hardware; board_a_top drives 0
+#   (reset deasserted). Authority: red_pitaya_top_ll.sv:349.
+#   SEN/SCLK/SDIO are idle BY DESIGN: this bitstream contains no SPI master. The
+#   AD3663 is configured during the v0.94-overlay handoff (scripts/adc_reconfig.sh)
+#   and retains that configuration — provided adc_rst_o stays 0.
 ############################################################################
 set_property -dict {IOSTANDARD LVCMOS33  SLEW SLOW  DRIVE 8  PACKAGE_PIN T17} [get_ports adc_rst_o]  ; # ADC_RESET
 set_property -dict {IOSTANDARD LVCMOS33  SLEW SLOW  DRIVE 8  PACKAGE_PIN Y14} [get_ports adc_pdn_o]  ; # ADC_PDN

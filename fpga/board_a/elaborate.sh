@@ -60,7 +60,11 @@ SRCS=(
 )
 
 echo "=== iverilog smoke-elaboration: board_a_top ==="
-( cd "${BUILD}" && iverilog -g2012 -DSIM -s board_a_top \
+# -DZ20_LL exposes adc366x_top's par_clk_o port (the BUFG'd BUFR/4 word clock).
+# That define IS our board, and adc_frontend_ll needs the word clock as the source
+# domain of the measurement CDC. The vendored source stays untouched — it is a
+# compile-time define, mirrored by `verilog_define` in create_project.tcl.
+( cd "${BUILD}" && iverilog -g2012 -DSIM -DZ20_LL -s board_a_top \
     -o "${BUILD}/board_a_top.vvp" "${SRCS[@]}" )
 
 echo "PASS: board_a_top elaborated cleanly -> ${BUILD}/board_a_top.vvp"

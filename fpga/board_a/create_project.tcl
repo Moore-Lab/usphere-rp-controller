@@ -65,6 +65,14 @@ set sine_lut [file join $rtl_dir "dsp" "sine_lut.mem"]
 add_files $sine_lut
 set_property file_type {Memory Initialization Files} [get_files [file tail $sine_lut]]
 
+# --- Verilog defines ---
+# Z20_LL exposes adc366x_top's par_clk_o port (the BUFG'd BUFR/4 62.5 MHz word
+# clock). That define IS this board, and adc_frontend_ll needs the word clock as
+# the source domain of the measurement CDC (see adc_frontend_ll.v section 7). The
+# vendored source stays verbatim — this is a compile-time define only, mirrored by
+# `iverilog -DZ20_LL` in elaborate.sh.
+set_property verilog_define {Z20_LL} [get_filesets sources_1]
+
 # --- Constraints ---
 add_files -fileset constrs_1 [file join $script_dir "board_a.xdc"]
 

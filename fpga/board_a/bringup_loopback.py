@@ -3,7 +3,7 @@
 
 Wiring under test (hardware loopback DAC1->ADC1, DAC2->ADC2):
     reg drive_amplitude_x + lockin_ref_tw_x  ->  nco_summer -> dac_sine -> dac_interface_ll (ch A)
-    ...electrical loopback...                ->  adc_deserial_ll (serial-LVDS + ISERDES) -> lock_in
+    ...electrical loopback...                ->  adc_frontend_ll (serial-LVDS + ISERDES) -> lock_in
     lock_in demodulates ch A against lockin_ref_tw_x  ->  meas_mag_x
 
 Because the drive tone and the demod reference share `lockin_ref_tw_x` (INTERFACES S2), an
@@ -13,6 +13,13 @@ serial-ADC (ISERDES) framing/IDELAY is not yet aligned -> that is the on-hardwar
 step (tune IDELAY taps / BITSLIP), and this script is the vehicle for it.
 
 Prereqs (do these first):
+  0. Configure the ADC. The AD3663's 2-wire/16-bit mode (reg 0x07=0x4B) is NOT the
+     power-on default, and this bitstream contains no SPI master by design. Run
+     scripts/adc_reconfig.sh (load RedPitaya v0.94 fpga.bit.bin -> rp_power_on -C2 ->
+     load ours); the ADC retains the configuration across the reconfiguration, which
+     is why our design holds ADC_SEN deasserted and ADC_RESET (active HIGH) at 0.
+     Note `rp_power_on -C2` CANNOT be run against our bitstream: the overlay's SPI
+     master lives at fpga_base 0x40000000 + 0x50, which is our own register base.
   1. Load the bitstream on the board (system_wrapper.bit).  See load_bitstream() below or:
        scp .../impl_1/system_wrapper.bit root@<ip>:/tmp/board_a.bit
        ssh root@<ip> 'cat /tmp/board_a.bit > /dev/xdevcfg'   # or fpgautil -b, per RP OS

@@ -37,11 +37,36 @@
 // 8'h00 (the ISERDES BITSLIP pin is tied 0). It is SELF-ALIGNING: no manual tap
 // hunting is needed to get first light.
 //
-// CLOCK DOMAIN NOTE: adc_a/adc_b/adc_valid leave in the deserializer's BUFR word
-// clock domain (adc366x_top's internal par_clk_o), which is derived from the ADC's
-// returned DCO — NOT from the fabric clock. The measurement->control handoff is
-// therefore the design's single CDC (house conventions §8); board_a.xdc declares
-// the ADC clocks asynchronous to the fabric.
+// THE ADC's SPI CONFIGURATION IS NOT DONE HERE, AND THAT IS DELIBERATE
+// --------------------------------------------------------------------
+// This design contains NO SPI master. The AD3663's 2-wire/16-bit mode
+// (reg 0x07 = 0x4B) is NOT the power-on default, but it is written OUTSIDE our
+// bitstream by an SPI master that lives in RedPitaya's *v0.94 overlay* bitstream,
+// accessed over /dev/mem at fpga_base 0x40000000 + 0x50 — which is our own
+// register base, so `rp_power_on -C2` can never be run against this bitstream.
+// Bring-up therefore runs scripts/adc_reconfig.sh in the main repo:
+//     load RedPitaya v0.94 fpga.bit.bin -> rp_power_on -C2 -> load ours.
+// The ADC retains that configuration across the reconfiguration. board_a_top
+// holds ADC_SEN deasserted and leaves SDIO alone precisely so nothing here can
+// disturb it. This is a SOLVED, COMMITTED procedure — not an open risk, and not
+// an invitation to add an SPI master.
+//
+// *** The retention is conditional on adc_rst_o staying 0. *** ADC_RESET (T17) is
+// ACTIVE HIGH (measured on hardware; red_pitaya_top_ll.sv:349 drives 1'b0 on
+// silicon that captures data). Asserting it wipes the configuration written during
+// the handoff and the part stops serializing.
+//
+// SAMPLE RATE: Fs = 62.5000 MS/s EXACTLY, measured on the board (a 100 kHz tone at
+// decimation 1 under RedPitaya's bitstream = 625.000 samples/period). The returned
+// DCO is therefore 250 MHz, and the BUFR /4 word clock is 62.5 MHz = exactly one
+// sample per word-clock cycle. See board_a.xdc for the constraint reasoning.
+//
+// CLOCK DOMAIN CROSSING: adc366x_top drives adc_dat_o/adc_dv_o in its internal BUFR
+// word-clock domain (par_clk_o, 62.5 MHz, derived from the ADC's returned DCO).
+// Board A's fabric runs on PS FCLK_CLK0 (125 MHz, PS PLL). These are ASYNCHRONOUS —
+// different sources — so section 7 below performs an explicit ping-pong + toggle
+// handoff and adc_a/adc_b/adc_valid leave this module in the FABRIC domain. This is
+// the design's single measurement->control CDC (house conventions §8).
 //
 // LANE INVERSION / DELAY constants are taken from the reference top verbatim:
 //   ADC_IDLY = 5'h2 on all five lanes; SER_INV = 5'h8 -> LANE 3 IS PHYSICALLY
@@ -81,10 +106,10 @@ module adc_frontend_ll #(
     input  wire        adc_datb_i_1_p,  // channel B lane 1 (serial lane 4)
     input  wire        adc_datb_i_1_n,
 
-    // --- parallel output ---
-    output wire signed [15:0] adc_a,    // channel A sample (IN1)
-    output wire signed [15:0] adc_b,    // channel B sample (IN2)
-    output wire               adc_valid,
+    // --- parallel output, in the FABRIC (clk) domain — see section 7 ---
+    output reg  signed [15:0] adc_a,    // channel A sample (IN1)
+    output reg  signed [15:0] adc_b,    // channel B sample (IN2)
+    output reg                adc_valid,
     output wire               pll_locked
 );
 
@@ -100,9 +125,18 @@ module adc_frontend_ll #(
     wire pll_ser_clk;     // 250 MHz
     wire pll_dac_clk_1x, pll_dac_clk_1p, pll_pwm_clk;   // unused on Board A
 
+    // PLL lock-loss recovery (reference: red_pitaya_top_ll.sv:223
+    //   assign rstn_pll = frstn[0] & ~(!fpll_locked_r2 && fpll_locked_r3); )
+    // The extra term self-pulses the PLL reset on the FALLING edge of pll_locked
+    // (r3 high, r2 already low), forcing a clean relock instead of leaving the
+    // PLLE2 wedged if lock is ever lost. Wiring .rstn(rst_n) directly — as the
+    // previous revision did — drops that recovery on the floor.
+    reg  fpll_locked_r, fpll_locked_r2, fpll_locked_r3;
+    wire rstn_pll = rst_n & ~(!fpll_locked_r2 && fpll_locked_r3);
+
     red_pitaya_pll_ll i_pll (
         .clk        (dac_clk_in    ),
-        .rstn       (rst_n         ),
+        .rstn       (rstn_pll      ),
         .clk_dclk   (pll_adc_dclk  ),  // CLKOUT0 /2 -> 500 MHz, out to the ADC
         .clk_adc    (pll_adc_clk   ),  // CLKOUT1 /8 -> 125 MHz -45 deg
         .clk_dac_1x (pll_dac_clk_1x),  // unused here (DAC runs off the fabric clock)
@@ -148,9 +182,38 @@ module adc_frontend_ll #(
     // 4. IDELAYCTRL — calibrates every IDELAYE2 in the bank off a 200 MHz ref.
     //    Without a running REFCLK the IDELAYs never become ready and the lanes
     //    never capture.
+    //
+    //    RESET HYGIENE (UG471): IDELAYCTRL.RST must be held asserted for at least
+    //    60 ns AND released SYNCHRONOUSLY to REFCLK. Driving it from the raw
+    //    fabric-domain !rst_n (as the previous revision did) satisfies neither:
+    //    the release edge is asynchronous to the 200 MHz REFCLK, so the reference
+    //    tap calibration can come up wrong and every lane's IDELAYE2 is then
+    //    mis-tapped. Build a proper REFCLK-domain reset instead: 2-FF synchronise
+    //    rst_n into idelay_refclk, then hold RST for 16 REFCLK cycles
+    //    (16 x 5 ns = 80 ns >= 60 ns) before releasing it on a REFCLK edge.
     // =====================================================================
     wire idly_rdy;
-    IDELAYCTRL i_idelayctrl (.RDY (idly_rdy), .REFCLK (idelay_refclk), .RST (!rst_n));
+
+    (* ASYNC_REG = "TRUE" *) reg rstn_ref_s1 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg rstn_ref_s2 = 1'b0;
+    reg [4:0] idly_rst_cnt = 5'h0;
+    reg       idly_rst     = 1'b1;   // asserted out of configuration
+
+    always @(posedge idelay_refclk) begin
+        rstn_ref_s1 <= rst_n;
+        rstn_ref_s2 <= rstn_ref_s1;
+
+        if (!rstn_ref_s2) begin
+            idly_rst_cnt <= 5'h0;
+            idly_rst     <= 1'b1;
+        end else if (!idly_rst_cnt[4]) begin
+            idly_rst_cnt <= idly_rst_cnt + 5'h1;   // counts 0..15 => 80 ns of RST
+        end else begin
+            idly_rst     <= 1'b0;                  // synchronous release on REFCLK
+        end
+    end
+
+    IDELAYCTRL i_idelayctrl (.RDY (idly_rdy), .REFCLK (idelay_refclk), .RST (idly_rst));
 
     // =====================================================================
     // 5. Enable sequencing: hold the deserializer disabled until the PLL has
@@ -159,7 +222,8 @@ module adc_frontend_ll #(
     //    a stable DCO before the bitslip search starts. Verbatim structure
     //    from the reference top (adc_en <= adc_en_cnt[7]).
     // =====================================================================
-    reg       fpll_locked_r, fpll_locked_r2, fpll_locked_r3;
+    // (fpll_locked_r/r2/r3 are declared next to the PLL above — they also feed the
+    //  rstn_pll lock-loss recovery term.)
     reg       adc_en;
     reg [7:0] adc_en_cnt;
 
@@ -181,9 +245,15 @@ module adc_frontend_ll #(
     // =====================================================================
     // 6. The proven deserializer. LW=2 (2 lanes/channel) -> SW = 2*2+1 = 5.
     // =====================================================================
+    //    par_clk_o (the BUFG'd BUFR/4 word clock, 62.5 MHz) is exposed by the
+    //    vendored adc366x_top only under `Z20_LL — which is exactly our board.
+    //    The define is set by the build (elaborate.sh -DZ20_LL, create_project.tcl
+    //    verilog_define); the vendored source is untouched. We need that clock as
+    //    the SOURCE domain of the CDC in section 7.
     wire [32-1:0] adc_dat_raw;
     wire          adc_dat_rdv;
     wire [ 3-1:0] adc_bitslip;
+    wire          adc_word_clk;   // BUFR/4 word clock = 62.5 MHz = one edge per sample
 
     adc366x_top #(.LW (2)) i_adc366x (
         // serial ports
@@ -198,17 +268,92 @@ module adc_frontend_ll #(
         // parallel ports
         .adc_clk_i   (adc_clk     ),
         .adc_dat_o   (adc_dat_raw ),
-        .adc_dv_o    (adc_dat_rdv )
+        .adc_dv_o    (adc_dat_rdv ),
+        .par_clk_o   (adc_word_clk)    // BUFR/4 word clock (requires `Z20_LL)
     );
 
-    // Channel mapping follows the reference: adc_dat_o[15:0] is IN1 (channel A),
-    // adc_dat_o[31:16] is IN2 (channel B). adc366x_top already compensates the
-    // physical A/B swap internally (its rawa/rawb comment "channels were
-    // inverted": rawa reads the datb lane pair, rawb the data lane pair), so do
-    // NOT swap again here.
-    assign adc_a     = adc_dat_raw[15: 0];
-    assign adc_b     = adc_dat_raw[31:16];
-    assign adc_valid = adc_dat_rdv;
+    // =====================================================================
+    // 7. THE CDC: word clock (62.5 MHz, ADC DCO / 4) -> fabric (125 MHz, PS PLL)
+    //
+    // These two clocks have DIFFERENT SOURCES and are asynchronous. Handing the
+    // raw 32-bit bus straight into fabric-domain logic (as the previous revision
+    // did) lets a sample word TEAR — different bits captured from different
+    // samples — and lets the strobe be sampled metastable. Both are silent
+    // corruption: the lock-in integrates the garbage without complaining.
+    //
+    // Note adc_dv_o is a LEVEL, not a per-sample pulse: adc366x_top drives it from
+    // bitslip_val, which sits HIGH for as long as the frame lane stays aligned.
+    // Edge-detecting adc_dv_o directly would therefore yield exactly one pulse per
+    // alignment event, not one per sample. The per-sample event we must carry
+    // across is "a new word clocked out", so we generate our own TOGGLE.
+    //
+    // Design (ping-pong buffer + toggle handshake):
+    //   word domain : alternate the captured word between two registers and flip a
+    //                 select/toggle bit on every valid word. Each buffer is then
+    //                 stable for TWO word periods = 32 ns, not one.
+    //   fabric      : 2-FF ASYNC_REG synchroniser on the toggle (+ a third register
+    //                 to edge-detect it), then capture the buffer the toggle says
+    //                 is the settled one.
+    //
+    // Why the ping-pong is REQUIRED and a single holding register is not enough:
+    // the synchroniser costs up to 3 fabric edges, so the capture happens up to
+    // ~24 ns after the launching word edge. A single register is rewritten at
+    // 16 ns — the capture would land on top of the next write. With ping-pong the
+    // buffer being read is not rewritten until 32 ns, leaving >= 8 ns of margin.
+    // That 8 ns is exactly the budget the set_max_delay in board_a.xdc enforces.
+    //
+    // Rate: the toggle changes every 16 ns = 2 fabric cycles, so successive edges
+    // are always resolvable and every sample produces exactly one adc_valid pulse.
+    // =====================================================================
+
+    // --- source: word-clock domain ---------------------------------------
+    reg [31:0] wc_buf0 = 32'h0;
+    reg [31:0] wc_buf1 = 32'h0;
+    reg        wc_tog  = 1'b0;   // also selects which buffer is written NEXT
+
+    always @(posedge adc_word_clk) begin
+        if (adc_dat_rdv) begin
+            if (wc_tog) wc_buf1 <= adc_dat_raw;
+            else        wc_buf0 <= adc_dat_raw;
+            wc_tog <= ~wc_tog;
+        end
+    end
+
+    // --- destination: fabric domain --------------------------------------
+    // tog_s1/tog_s2 are the 2-FF synchroniser (ASYNC_REG keeps them in one slice);
+    // tog_s3 is the edge-detect delay. When the edge fires, tog_s3 still holds the
+    // PREVIOUS select value, which indexes the buffer that was just completed.
+    (* ASYNC_REG = "TRUE" *) reg tog_s1 = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg tog_s2 = 1'b0;
+    reg                          tog_s3 = 1'b0;
+
+    wire tog_edge = tog_s2 ^ tog_s3;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            tog_s1    <= 1'b0;
+            tog_s2    <= 1'b0;
+            tog_s3    <= 1'b0;
+            adc_a     <= 16'sh0;
+            adc_b     <= 16'sh0;
+            adc_valid <= 1'b0;
+        end else begin
+            tog_s1 <= wc_tog;
+            tog_s2 <= tog_s1;
+            tog_s3 <= tog_s2;
+
+            adc_valid <= tog_edge;
+            if (tog_edge) begin
+                // Channel mapping follows the reference: [15:0] is IN1 (channel A),
+                // [31:16] is IN2 (channel B). adc366x_top already compensates the
+                // physical A/B swap internally (its rawa/rawb comment "channels were
+                // inverted": rawa reads the datb lane pair, rawb the data lane pair),
+                // so do NOT swap again here.
+                adc_a <= tog_s3 ? wc_buf1[15: 0] : wc_buf0[15: 0];
+                adc_b <= tog_s3 ? wc_buf1[31:16] : wc_buf0[31:16];
+            end
+        end
+    end
 
     // Diagnostics not brought out in v1: IDELAYCTRL ready, the auto-alignment
     // bitslip count, and the spare PLL outputs. Kept explicit so the intent is
