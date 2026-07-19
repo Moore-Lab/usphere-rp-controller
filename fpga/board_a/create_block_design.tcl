@@ -38,21 +38,14 @@ current_bd_design $bd_name
 # The IBUFDS output (buffered bit clock) also feeds board_a_top.adc_dclk_i so the
 # deserializer captures on the same bit clock. MMCM VCO/phase = Vivado gate.
 # ============================================================================
-create_bd_port -dir I adc_dclk_p
-create_bd_port -dir I adc_dclk_n
-
+# adc_dclk 125 MHz differential clock as an interface port carrying FREQ_HZ
+# (RedPitaya sdc_ll: create_clock -period 8.0). Wrapper ports: adc_dclk_clk_p/_n.
+set dclk_port [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 adc_dclk]
+set_property CONFIG.FREQ_HZ 125000000 [get_bd_intf_ports adc_dclk]
 set dclk_ibuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_dclk_ibuf]
 set_property CONFIG.C_BUF_TYPE {IBUFDS} $dclk_ibuf
-connect_bd_net [get_bd_ports adc_dclk_p] [get_bd_pins adc_dclk_ibuf/IBUF_DS_P]
-connect_bd_net [get_bd_ports adc_dclk_n] [get_bd_pins adc_dclk_ibuf/IBUF_DS_N]
+connect_bd_intf_net $dclk_port [get_bd_intf_pins adc_dclk_ibuf/CLK_IN_D]
 set DCLK_PIN [get_bd_pins adc_dclk_ibuf/IBUF_OUT]
-# GATE (Vivado/hardware bring-up): adc_dclk is 125 MHz (RedPitaya sdc_ll: create_clock
-# -period 8.0), but the util_ds_buf IBUF_OUT FREQ_HZ is read-only and defaults to 100 MHz,
-# so validate_bd_design flags a mismatch against clk_wiz PRIM_IN_FREQ (125 MHz). The proper
-# fix is a diff_clock_rtl INTERFACE port carrying CONFIG.FREQ_HZ=125e6 (requires renaming the
-# board_a.xdc adc_dclk pins to the interface's _clk_p/_clk_n), reconciled with the broader
-# BD-wrapper-port <-> board_a.xdc naming pass. The MMCM VCO/phase, the 250 MHz ISERDES bit
-# clock, and IDELAY/BITSLIP tuning are on-hardware bring-up. Deferred to device bring-up.
 
 set mmcm [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz adc_mmcm]
 set_property -dict [list \
@@ -209,14 +202,19 @@ foreach {bus width} {adc_data_i 2 adc_datb_i 2} {
     connect_bd_net [get_bd_pins ${bus}_cat/dout] [get_bd_pins board_a_top_0/${bus}]
 }
 
-# Bit clock forwarded to the ADC (ADDCLKIN) + ADC SPI/control idle outputs.
-create_bd_port -dir O adc_dclk_o
+# Bit clock forwarded to the ADC (ADDCLKIN, differential) + ADC SPI/control idle outputs.
+create_bd_port -dir O adc_dclk_o_p
+create_bd_port -dir O adc_dclk_o_n
 create_bd_port -dir O adc_sen_o
 create_bd_port -dir O adc_sclk_o
 create_bd_port -dir IO adc_sdio_io
 create_bd_port -dir O adc_rst_o
 create_bd_port -dir O adc_pdn_o
-connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o]  [get_bd_ports adc_dclk_o]
+set dclko_obuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_dclk_o_obuf]
+set_property CONFIG.C_BUF_TYPE {OBUFDS} $dclko_obuf
+connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o] [get_bd_pins adc_dclk_o_obuf/OBUF_IN]
+connect_bd_net [get_bd_pins adc_dclk_o_obuf/OBUF_DS_P] [get_bd_ports adc_dclk_o_p]
+connect_bd_net [get_bd_pins adc_dclk_o_obuf/OBUF_DS_N] [get_bd_ports adc_dclk_o_n]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sen_o]   [get_bd_ports adc_sen_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sclk_o]  [get_bd_ports adc_sclk_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sdio_io] [get_bd_ports adc_sdio_io]
