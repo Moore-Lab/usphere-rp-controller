@@ -313,3 +313,21 @@ alone produces exactly zero:
 `mkoverlay.sh v0.94` (restores the SPI master) → `rp_power_on -C2` (configures the ADC) → load our
 `.bin` via the FPGA manager. Our bitstream must keep `adc_rst_o = 0` so the config survives; this is
 the same handoff RedPitaya themselves rely on when their main bitstream replaces v0.94.
+
+### Known-good reference measurement: the hardware and the loopback are fine (2026-07-19)
+Before rebuilding, the fault was isolated by running RedPitaya's **own** v0.94 bitstream (loaded via
+the FPGA manager — `mkoverlay.sh` refuses with *"Overlay already exists in the live tree"* once the
+boot overlay is applied, so copy `fpga/z20_125_ll/v0.94/fpga.bit.bin` to `/lib/firmware` and load it
+exactly like ours), then `rp_power_on -C2`, then their `generate`/`acquire`:
+
+| condition                     | ADC ch1        | ADC ch2        |
+|-------------------------------|----------------|----------------|
+| generator off                 | noise ±50      | noise ±50      |
+| 1.0 Vpp 1 kHz sine, both ch   | clean sine ±15855 | clean sine ±15855 |
+
+**Therefore: the ADC, its SPI configuration, and both loopback cables (DAC1→ADC1, DAC2→ADC2) are
+good, and every remaining fault is in our RTL** — which is what WP-ADC-FE fixes. This also anchors
+the scale: **1 Vpp ≈ 15855 counts** (LV gain), i.e. full-scale 16-bit signed ≈ 2 Vpp, useful for
+WP-CALIB and for sanity-checking `meas_mag` once the lock-in comes alive.
+Keep this as the standing go/no-go: if a future bring-up reads zeros, re-run this reference first to
+separate "our RTL" from "the hardware".
