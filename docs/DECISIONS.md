@@ -254,6 +254,24 @@ bring-up:
 FPGA integration that converges far faster with the board in the loop (timing + ISERDES tuning), and the
 loopback test is blocked on the **65-16 IP/hostname** (still not provided).
 
+### 2026-07-19 — Board A driven through Vivado to place-and-route; timing diagnosed + fixed
+Drove the full Vivado flow on this machine (2025.2.1): **BD validates → synthesis passes (0 err, real
+ISERDESE2/IDELAYE2/MMCM primitives) → place-and-route completes**. First bitstream attempt failed on:
+- **DAC LOC bug** (xdc `dac_data_o[ 0]` alignment space didn't match port `[0]`; DRC UCIO-1) — **fixed**
+  (e87e89a).
+- **Timing WNS -5.19 ns.** Worst path precisely: `u_lockin/acc_i_reg -> amplitude_reg` (13.1 ns combi),
+  path group = 125 MHz fabric. It is the **lock_in magnitude datapath** (acc -> abs -> alpha-max-beta-min
+  -> amplitude) as one long chain. `lock_in` was NEVER hardware-timing-closed before (the 125-14 used
+  freq_counter), so this is a genuine new finding. **Fix: pipeline it** — framework change on
+  `wp/WP-LOCKIN-PIPE` (6812081): N=4 stages, same values delayed 4 cycles, `tb_lock_in` + check_all green.
+  **This is a gated framework change** — surface as an upstream PR after timing is confirmed.
+- **Clocking cleanup** (this repo, create_block_design.tcl + board_a.xdc): run the fabric on the single
+  buffered `adc_dclk` (not a separate MMCM `clk_out1`) to kill a spurious 125 MHz↔125 MHz CDC (-4.46 ns);
+  declare `adc_fclk` and mark the ADC clocks asynchronous to the fabric (the ISERDES cross-domain paths
+  are IDELAY/BITSLIP-tuned on hardware, not by static timing).
+Re-running the full build with all fixes to confirm timing closes (WNS ≥ 0) → first loadable Board-A
+bitstream. Loopback test still needs the **65-16 IP**.
+
 ### Contract-vs-reality: the streaming host API (§4) — RECONCILE
 Both WP-MIMO-HOST and WP-DAQ independently found that INTERFACES §4's named host API
 (`StreamReader.drain()`, `reader.consumed`, `board.write_reg`) does **not** exist as written: the framework

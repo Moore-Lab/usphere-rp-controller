@@ -57,7 +57,10 @@ set_property -dict [list \
     CONFIG.USE_RESET {false} \
 ] $mmcm
 connect_bd_net $DCLK_PIN [get_bd_pins adc_mmcm/clk_in1]
-set CLK_PIN     [get_bd_pins adc_mmcm/clk_out1]   ;# 125 MHz fabric
+# Fabric runs on the buffered ADC bit clock directly (single 125 MHz domain, like the
+# 125-14 baseline) — this avoids a spurious adc_dclk<->MMCM-clk_out1 CDC that fails timing.
+# The MMCM only supplies the 200 MHz IDELAYCTRL reference.
+set CLK_PIN     $DCLK_PIN                          ;# 125 MHz fabric = buffered adc_dclk
 set REFCLK_PIN  [get_bd_pins adc_mmcm/clk_out2]   ;# 200 MHz IDELAYCTRL ref
 
 # ============================================================================
