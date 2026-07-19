@@ -24,18 +24,30 @@ puts "    Framework RTL: $rtl_dir"
 create_project $project_name $project_dir -part xc7z020clg400-1 -force
 set_property simulator_language Verilog [current_project]
 
-# --- Board A sources (structural top + generated register bank) ---
+# --- Board A sources (structural top + generated register bank + ADC front-end) ---
 add_files [list \
     [file join $script_dir "board_a_top.v"] \
     [file join $script_dir "board_a_regs.v"] \
+    [file join $script_dir "adc_frontend_ll.v"] \
 ]
 
+# --- Vendored RedPitaya ADC front-end (WP-ADC-FE) ---
+# (c) Red Pitaya, RedPitaya-FPGA Release-2025.2 — verbatim. SystemVerilog: the
+# file_type is forced below since the project's simulator_language is Verilog.
+set rp_adc_srcs [list \
+    [file join $script_dir "rp_adc" "adc366x_top.sv"] \
+    [file join $script_dir "rp_adc" "red_pitaya_pll_ll.sv"] \
+    [file join $script_dir "rp_adc" "sync.v"] \
+]
+add_files $rp_adc_srcs
+
 # --- Reused framework RTL (exactly the modules board_a_top instantiates) ---
-# 65-16 (_ll) io: adc_deserial_ll (serial-LVDS ADC + ISERDES) + dac_interface_ll
-# (dual parallel DAC). Their Xilinx primitives (ISERDESE2/IDELAYE2/IDELAYCTRL,
-# ODDR) bind to the real Vivado UNISIM library — sim_primitives*.v are sim-only.
+# 65-16 (_ll) io: dac_interface_ll (dual parallel DAC). Its ODDR — and the ADC
+# front-end's IBUFDS/OBUFDS/IBUFGDS/BUFIO/BUFR/IDELAYE2/ISERDESE2/IDELAYCTRL/
+# PLLE2_ADV — bind to the real Vivado UNISIM library; the sim stub files are
+# iverilog-only and are NOT added (see the note at the bottom of this file).
+# adc_deserial_ll is GONE: it never clocked the ADC and read zero on hardware.
 add_files [list \
-    [file join $rtl_dir "io"          "adc_deserial_ll.v"] \
     [file join $rtl_dir "io"          "dac_interface_ll.v"] \
     [file join $rtl_dir "measurement" "lock_in.v"] \
     [file join $rtl_dir "feedback"    "pid_controller.v"] \
@@ -46,18 +58,29 @@ add_files [list \
     [file join $rtl_dir "feedback"    "decouple.v"] \
 ]
 set_property file_type {Verilog} [get_files *.v]
+set_property file_type {SystemVerilog} [get_files *.sv]
 
 # --- Sine LUT (loaded by lock_in and dac_sine via $readmemh) ---
 set sine_lut [file join $rtl_dir "dsp" "sine_lut.mem"]
 add_files $sine_lut
 set_property file_type {Memory Initialization Files} [get_files [file tail $sine_lut]]
 
+# --- Verilog defines ---
+# Z20_LL exposes adc366x_top's par_clk_o port (the BUFG'd BUFR/4 62.5 MHz word
+# clock). That define IS this board, and adc_frontend_ll needs the word clock as
+# the source domain of the measurement CDC (see adc_frontend_ll.v section 7). The
+# vendored source stays verbatim — this is a compile-time define only, mirrored by
+# `iverilog -DZ20_LL` in elaborate.sh.
+set_property verilog_define {Z20_LL} [get_filesets sources_1]
+
 # --- Constraints ---
 add_files -fileset constrs_1 [file join $script_dir "board_a.xdc"]
 
-# NOTE: sim_primitives.v (ODDR) and rtl/io/sim_primitives_ll.v (ISERDESE2 /
-# IDELAYE2 / IDELAYCTRL) are iverilog-only stubs and are deliberately NOT added —
-# Vivado binds the real UNISIM primitives.
+# NOTE: sim_primitives.v (ODDR) and sim_xil_stubs.v (IBUF / IBUFDS / IBUFGDS /
+# OBUFDS / BUFG / BUFIO / BUFR / IDELAYE2 / ISERDESE2 / IDELAYCTRL / PLLE2_ADV)
+# are iverilog-only stubs and are deliberately NOT added — Vivado binds the real
+# UNISIM primitives. Adding them would shadow the hard macros and silently
+# produce a design that captures nothing.
 
 # Build the block design (sets system_wrapper as the synthesis top).
 source [file join $script_dir "create_block_design.tcl"]

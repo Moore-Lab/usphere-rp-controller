@@ -2,25 +2,33 @@
 #
 # Wraps the structural top board_a_top as a single module cell and adds the
 # platform IP the reusable RTL cannot contain: the Zynq PS, the AXI
-# interconnect, the ADC-clock IBUFDS/BUFG, the processor reset, and the
-# streaming BRAM (blk_mem_gen) with its AXI BRAM controller for host RB reads.
+# interconnect, the processor reset, and the streaming BRAM (blk_mem_gen) with
+# its AXI BRAM controller for host RB reads.
 #
 # AXI address map (from PS view):
 #   0x40000000  board_a_top/S_AXI  (register bank, 4K)
 #   0x40010000  streaming BRAM     (32K; 1024 records x 7 x 4 = 28672 bytes)
 #
-# Clocking (65-16 TI, WP-BD-A-IO): the ADC bit clock adc_dclk (Y6/Y7) -> IBUFDS ->
-# MMCM (clk_wiz) produces the 125 MHz fabric clock (drives the whole PL + AXI), the
-# 200 MHz IDELAYCTRL reference (adc_refclk), and the deserializer bit clock. The ADC
-# frame clock adc_fclk (Y8/Y9) -> IBUFDS -> board_a_top.adc_fclk_i. Each ADC data
-# lane (adc_data_i[1:0], adc_datb_i[1:0]) -> IBUFDS -> board_a_top single-ended lane.
+# Clocking:
+#   ps_0/FCLK_CLK0 = 125 MHz -> fabric + AXI + board_a_top/clk.  VERIFIED WORKING
+#     ON HARDWARE (register magic reads back 0xdeadbeef) — do not move the fabric
+#     onto any ADC-derived clock again.
+#   ps_0/FCLK_CLK1 = 200 MHz -> board_a_top/idelay_refclk (the IDELAYCTRL
+#     reference the ISERDES input delays need in order to calibrate at all).
 #
-# 65-16 TI I/O front-end: the io blocks are the merged 65-16 (_ll) models —
-# adc_deserial_ll (serial-LVDS 16-bit ADC + ISERDES) and dac_interface_ll (dual
-# 14-bit parallel DAC). The exact MMCM parameters (VCO, phase), the ISERDES
-# bit-alignment (BITSLIP/IDELAY taps), and the adc_dclk->fabric CDC constraint are
-# Vivado-synthesis + on-hardware bring-up GATES; the cells/ports below are the
-# prepared skeleton that the device build tunes.
+# WP-ADC-FE — WHAT MOVED OUT OF THIS FILE:
+#   The ADC front-end is now RedPitaya's proven Z20_ll chain, living entirely in
+#   RTL (fpga/board_a/adc_frontend_ll.v + the vendored fpga/board_a/rp_adc/*).
+#   It instantiates its OWN IBUF/IBUFDS/IBUFGDS/OBUFDS, its own PLL (PLLE2_ADV),
+#   IDELAYCTRL and ISERDES bank. So the BD no longer contains — and MUST NOT
+#   re-add — the ADC IBUFDS (util_ds_buf) cells, the xlconcat lane combiners, or
+#   the adc_mmcm (clk_wiz). The raw differential ADC pins and the U18 board
+#   oscillator (dac_clk_i) are passed straight through as BD ports.
+#
+#   dac_clk_i (U18) is an INPUT here. It is the 125 MHz board oscillator and the
+#   only clock that exists before the ADC is configured; the front-end PLL turns
+#   it into the 500 MHz ADDCLKIN that makes the AD366x serialize. The previous
+#   revision drove U18 as an output (dac_clk_o) — that port is gone.
 
 set bd_name "system"
 
@@ -32,40 +40,13 @@ create_bd_design $bd_name
 current_bd_design $bd_name
 
 # ============================================================================
-# Clocking: ADC bit clock (adc_dclk) -> IBUFDS -> MMCM (clk_wiz)
-#   clk_out1 = 125 MHz fabric clock (CLK_PIN, drives PL + AXI)
-#   clk_out2 = 200 MHz IDELAYCTRL reference (adc_refclk -> board_a_top)
-# The IBUFDS output (buffered bit clock) also feeds board_a_top.adc_dclk_i so the
-# deserializer captures on the same bit clock. MMCM VCO/phase = Vivado gate.
-# ============================================================================
-# adc_dclk 125 MHz differential clock as an interface port carrying FREQ_HZ
-# (RedPitaya sdc_ll: create_clock -period 8.0). Wrapper ports: adc_dclk_clk_p/_n.
-set dclk_port [create_bd_intf_port -mode Slave -vlnv xilinx.com:interface:diff_clock_rtl:1.0 adc_dclk]
-set_property CONFIG.FREQ_HZ 125000000 [get_bd_intf_ports adc_dclk]
-set dclk_ibuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_dclk_ibuf]
-set_property CONFIG.C_BUF_TYPE {IBUFDS} $dclk_ibuf
-connect_bd_intf_net $dclk_port [get_bd_intf_pins adc_dclk_ibuf/CLK_IN_D]
-set DCLK_PIN [get_bd_pins adc_dclk_ibuf/IBUF_OUT]
-
-set mmcm [create_bd_cell -type ip -vlnv xilinx.com:ip:clk_wiz adc_mmcm]
-set_property -dict [list \
-    CONFIG.PRIM_IN_FREQ {125.000} \
-    CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {125.000} \
-    CONFIG.CLKOUT2_USED {true} \
-    CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {200.000} \
-    CONFIG.USE_LOCKED {false} \
-    CONFIG.USE_RESET {false} \
-] $mmcm
-connect_bd_net $DCLK_PIN [get_bd_pins adc_mmcm/clk_in1]
-# The fabric/AXI clock is the PS FCLK_CLK0 (a known, always-present 125 MHz) — NOT the
-# ADC DCO (adc_dclk), whose real frequency is uncharacterized and which is absent until the
-# ADC is configured. Running the fabric on adc_dclk clocked the whole PL wrong (garbage
-# register reads on hardware). CLK_PIN is set after the PS is created (below). The MMCM
-# supplies only the 200 MHz IDELAYCTRL reference (off adc_dclk) for the ISERDES capture.
-set REFCLK_PIN  [get_bd_pins adc_mmcm/clk_out2]   ;# 200 MHz IDELAYCTRL ref
-
-# ============================================================================
-# Zynq Processing System (7020)
+# Zynq Processing System (7020) — the source of BOTH fabric clocks.
+#
+#   FCLK_CLK0 125 MHz : fabric + AXI (VERIFIED on hardware — do not change)
+#   FCLK_CLK1 200 MHz : IDELAYCTRL reference for the ADC front-end's ISERDES
+#                       input delays. Taken from the PS rather than an ADC-derived
+#                       MMCM so it is present and stable regardless of ADC state —
+#                       IDELAYCTRL never calibrates without a live 200 MHz REFCLK.
 # ============================================================================
 set ps [create_bd_cell -type ip -vlnv xilinx.com:ip:processing_system7 ps_0]
 apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 \
@@ -75,9 +56,12 @@ set_property -dict [list \
     CONFIG.PCW_USE_M_AXI_GP0 {1} \
     CONFIG.PCW_EN_CLK0_PORT {1} \
     CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {125} \
+    CONFIG.PCW_EN_CLK1_PORT {1} \
+    CONFIG.PCW_FPGA1_PERIPHERAL_FREQMHZ {200} \
 ] $ps
 # Fabric/AXI clock = PS FCLK_CLK0 (125 MHz, independent of the ADC).
-set CLK_PIN [get_bd_pins ps_0/FCLK_CLK0]
+set CLK_PIN    [get_bd_pins ps_0/FCLK_CLK0]
+set REFCLK_PIN [get_bd_pins ps_0/FCLK_CLK1]   ;# 200 MHz IDELAYCTRL ref
 connect_bd_net [get_bd_pins ps_0/FCLK_CLK0] [get_bd_pins ps_0/M_AXI_GP0_ACLK]
 
 # ============================================================================
@@ -173,42 +157,37 @@ connect_bd_net [get_bd_pins board_a_top_0/stream_bram_addr] [get_bd_pins blk_mem
 connect_bd_net [get_bd_pins board_a_top_0/stream_bram_data] [get_bd_pins blk_mem_sb/dinb]
 
 # ============================================================================
-# ADC serial-LVDS front-end -> board_a_top
-#   The buffered bit clock (DCLK_PIN) and MMCM 200 MHz ref (REFCLK_PIN) feed the
-#   deserializer directly. adc_fclk (Y8/Y9) and the 4 data lanes each go through
-#   an IBUFDS to a single-ended board_a_top input. adc_dclk_o is forwarded out.
+# ADC front-end -> board_a_top : RAW PINS ONLY.
+#
+# Every buffer for these pins (IBUFDS on the 5 serial lanes + the returned DCO,
+# OBUFDS on ADDCLKIN, IBUF on dac_clk_i) is instantiated inside adc_frontend_ll,
+# together with the PLL, IDELAYCTRL and the ISERDES bank. Do NOT insert util_ds_buf
+# or xlconcat cells here — double-buffering an LVDS pin is a synthesis error, and
+# the lane concatenation order inside the wrapper is load-bearing (it fixes which
+# lane is the frame lane and which lane SER_INV=5'h8 inverts).
+#
+# The only BD-side clock the front-end needs is the 200 MHz IDELAYCTRL reference.
 # ============================================================================
-connect_bd_net $DCLK_PIN    [get_bd_pins board_a_top_0/adc_dclk_i]
-connect_bd_net $REFCLK_PIN  [get_bd_pins board_a_top_0/adc_refclk]
+connect_bd_net $REFCLK_PIN [get_bd_pins board_a_top_0/idelay_refclk]
 
-# ADC frame clock (adc_fclk) diff input -> IBUFDS -> board_a_top.adc_fclk_i
-create_bd_port -dir I adc_fclk_p
-create_bd_port -dir I adc_fclk_n
-set fclk_ibuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_fclk_ibuf]
-set_property CONFIG.C_BUF_TYPE {IBUFDS} $fclk_ibuf
-connect_bd_net [get_bd_ports adc_fclk_p] [get_bd_pins adc_fclk_ibuf/IBUF_DS_P]
-connect_bd_net [get_bd_ports adc_fclk_n] [get_bd_pins adc_fclk_ibuf/IBUF_DS_N]
-connect_bd_net [get_bd_pins adc_fclk_ibuf/IBUF_OUT] [get_bd_pins board_a_top_0/adc_fclk_i]
+# U18 board oscillator, 125 MHz single-ended. INPUT. This is the PLL source that
+# generates ADDCLKIN — without it the AD366x never serializes.
+create_bd_port -dir I dac_clk_i
+connect_bd_net [get_bd_ports dac_clk_i] [get_bd_pins board_a_top_0/dac_clk_i]
 
-# ADC data lanes: ch A adc_data_i[1:0], ch B adc_datb_i[1:0]. Each diff lane ->
-# a 1-bit IBUFDS; the two lanes of a channel are concatenated (xlconcat) so lane l
-# drives bit l of the 2-bit board_a_top bus.
-foreach {bus width} {adc_data_i 2 adc_datb_i 2} {
-    set cat [create_bd_cell -type ip -vlnv xilinx.com:ip:xlconcat ${bus}_cat]
-    set_property CONFIG.NUM_PORTS $width $cat
-    for {set l 0} {$l < $width} {incr l} {
-        create_bd_port -dir I ${bus}_${l}_p
-        create_bd_port -dir I ${bus}_${l}_n
-        set ib [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf ${bus}_${l}_ibuf]
-        set_property CONFIG.C_BUF_TYPE {IBUFDS} $ib
-        connect_bd_net [get_bd_ports ${bus}_${l}_p] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_P]
-        connect_bd_net [get_bd_ports ${bus}_${l}_n] [get_bd_pins ${bus}_${l}_ibuf/IBUF_DS_N]
-        connect_bd_net [get_bd_pins ${bus}_${l}_ibuf/IBUF_OUT] [get_bd_pins ${bus}_cat/In${l}]
-    }
-    connect_bd_net [get_bd_pins ${bus}_cat/dout] [get_bd_pins board_a_top_0/${bus}]
+# ADC differential inputs: returned DCO (bit clock), frame clock, 4 data lanes.
+foreach p {
+    adc_dclk_i_p adc_dclk_i_n
+    adc_fclk_i_p adc_fclk_i_n
+    adc_data_i_0_p adc_data_i_0_n adc_data_i_1_p adc_data_i_1_n
+    adc_datb_i_0_p adc_datb_i_0_n adc_datb_i_1_p adc_datb_i_1_n
+} {
+    create_bd_port -dir I $p
+    connect_bd_net [get_bd_ports $p] [get_bd_pins board_a_top_0/$p]
 }
 
-# Bit clock forwarded to the ADC (ADDCLKIN, differential) + ADC SPI/control idle outputs.
+# ADDCLKIN out to the ADC (differential, driven by the wrapper's OBUFDS)
+# + ADC SPI/control pins held at their safe, non-disturbing values.
 create_bd_port -dir O adc_dclk_o_p
 create_bd_port -dir O adc_dclk_o_n
 create_bd_port -dir O adc_sen_o
@@ -216,35 +195,31 @@ create_bd_port -dir O adc_sclk_o
 create_bd_port -dir IO adc_sdio_io
 create_bd_port -dir O adc_rst_o
 create_bd_port -dir O adc_pdn_o
-set dclko_obuf [create_bd_cell -type ip -vlnv xilinx.com:ip:util_ds_buf adc_dclk_o_obuf]
-set_property CONFIG.C_BUF_TYPE {OBUFDS} $dclko_obuf
-connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o] [get_bd_pins adc_dclk_o_obuf/OBUF_IN]
-connect_bd_net [get_bd_pins adc_dclk_o_obuf/OBUF_DS_P] [get_bd_ports adc_dclk_o_p]
-connect_bd_net [get_bd_pins adc_dclk_o_obuf/OBUF_DS_N] [get_bd_ports adc_dclk_o_n]
+connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o_p] [get_bd_ports adc_dclk_o_p]
+connect_bd_net [get_bd_pins board_a_top_0/adc_dclk_o_n] [get_bd_ports adc_dclk_o_n]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sen_o]   [get_bd_ports adc_sen_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sclk_o]  [get_bd_ports adc_sclk_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_sdio_io] [get_bd_ports adc_sdio_io]
 connect_bd_net [get_bd_pins board_a_top_0/adc_rst_o]   [get_bd_ports adc_rst_o]
 connect_bd_net [get_bd_pins board_a_top_0/adc_pdn_o]   [get_bd_ports adc_pdn_o]
 
-# NOTE: the two per-channel data lanes are combined via xlconcat above (lane l ->
-# bit l of the 2-bit board_a_top bus). Remaining ISERDES items (BITSLIP alignment,
-# IDELAY tap tuning, the 250 MHz deserializer bit clock from adc_dclk) stay
-# Vivado-synthesis + on-hardware bring-up GATES. See board_a.xdc.
+# NOTE: bit alignment is NOT a bring-up gate any more — adc366x_top self-aligns
+# in fabric (it barrel-shifts until the frame lane reads 8'hFF/8'h00, with the
+# ISERDES BITSLIP pin tied 0). IDELAY taps are loaded once from the wrapper's
+# SER_DDLY default (tap 2 on all 5 lanes, the vendor's hardware value).
 
 # ============================================================================
 # DAC dual parallel bus -> external ports
+# (No dac_clk_o: U18 is the dac_clk_i INPUT above, not a forwarded output.)
 # ============================================================================
 create_bd_port -dir O -from 13 -to 0 dac_data_o
 create_bd_port -dir O -from 13 -to 0 dac_datb_o
 create_bd_port -dir O dac_wrta_o
 create_bd_port -dir O dac_wrtb_o
-create_bd_port -dir O dac_clk_o
 connect_bd_net [get_bd_pins board_a_top_0/dac_data_o] [get_bd_ports dac_data_o]
 connect_bd_net [get_bd_pins board_a_top_0/dac_datb_o] [get_bd_ports dac_datb_o]
 connect_bd_net [get_bd_pins board_a_top_0/dac_wrta_o] [get_bd_ports dac_wrta_o]
 connect_bd_net [get_bd_pins board_a_top_0/dac_wrtb_o] [get_bd_ports dac_wrtb_o]
-connect_bd_net [get_bd_pins board_a_top_0/dac_clk_o]  [get_bd_ports dac_clk_o]
 
 # DAISY / S1-S2 slave sync pair
 create_bd_port -dir O daisy_p_o
@@ -288,4 +263,6 @@ update_compile_order -fileset sources_1
 puts "\n=== Block design '$bd_name' created ==="
 puts "  Register bank:   0x40000000 (4K)"
 puts "  Streaming BRAM:  0x40010000 (32K)"
-puts "  Fabric clock:    ADC clock (125 MHz)"
+puts "  Fabric clock:    ps_0/FCLK_CLK0 (125 MHz)"
+puts "  IDELAY refclk:   ps_0/FCLK_CLK1 (200 MHz)"
+puts "  ADC front-end:   adc_frontend_ll (RTL; raw diff pins, no BD buffers)"
