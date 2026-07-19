@@ -43,7 +43,24 @@ create_clock -name adc_dclk -period 8.000 [get_ports adc_dclk_clk_p]
 # the ADC clocks as asynchronous to the fabric — the cross-domain ISERDES paths are
 # aligned by IDELAY/BITSLIP on hardware, not by static timing.
 create_clock -name adc_fclk -period 16.000 [get_ports adc_fclk_p]
-set_clock_groups -asynchronous -group [get_clocks adc_fclk] -group [get_clocks adc_dclk]
+# Fabric = PS FCLK (clk_fpga_0), asynchronous to the ADC capture clocks. The deserializer
+# (adc_dclk/adc_fclk domain) hands off to the lock-in (fabric) as a CDC.
+set_clock_groups -asynchronous -group [get_clocks clk_fpga_0] -group [get_clocks adc_dclk] -group [get_clocks adc_fclk]
+
+# Lock-in demod multicycle: the NCO phase + I/Q mix/accumulate integrate only on the
+# adc_stb (62.5 MS/s => every other 125 MHz cycle), so the accumulators' intra-fabric
+# paths (phase -> sine-LUT -> multiply -> 64-bit add) have a 2-cycle budget, not 1.
+# (adc_sample arrives from the async ISERDES domain and is already excluded above.)
+set_multicycle_path 2 -setup -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_i_reg[*]/D}]
+set_multicycle_path 1 -hold  -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_i_reg[*]/D}]
+set_multicycle_path 2 -setup -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_q_reg[*]/D}]
+set_multicycle_path 1 -hold  -to [get_pins -hierarchical -filter {NAME =~ *u_lockin/acc_q_reg[*]/D}]
+
+# The lock-in window length gate_cycles_com is a SW-written config register, constant
+# during acquisition (you restart the gate after changing it). Its paths into the
+# real-time gate/accumulator logic are quasi-static -> relax to multicycle.
+set_multicycle_path 2 -setup -from [get_cells -hierarchical -filter {NAME =~ *u_regs/gate_cycles_com_reg_reg[*]}]
+set_multicycle_path 1 -hold  -from [get_cells -hierarchical -filter {NAME =~ *u_regs/gate_cycles_com_reg_reg[*]}]
 
 ############################################################################
 # ADC serial-LVDS data lanes (2 per channel; DIFF_SSTL18_I, IOB TRUE)

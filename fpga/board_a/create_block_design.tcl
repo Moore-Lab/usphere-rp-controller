@@ -57,10 +57,11 @@ set_property -dict [list \
     CONFIG.USE_RESET {false} \
 ] $mmcm
 connect_bd_net $DCLK_PIN [get_bd_pins adc_mmcm/clk_in1]
-# Fabric runs on the buffered ADC bit clock directly (single 125 MHz domain, like the
-# 125-14 baseline) — this avoids a spurious adc_dclk<->MMCM-clk_out1 CDC that fails timing.
-# The MMCM only supplies the 200 MHz IDELAYCTRL reference.
-set CLK_PIN     $DCLK_PIN                          ;# 125 MHz fabric = buffered adc_dclk
+# The fabric/AXI clock is the PS FCLK_CLK0 (a known, always-present 125 MHz) — NOT the
+# ADC DCO (adc_dclk), whose real frequency is uncharacterized and which is absent until the
+# ADC is configured. Running the fabric on adc_dclk clocked the whole PL wrong (garbage
+# register reads on hardware). CLK_PIN is set after the PS is created (below). The MMCM
+# supplies only the 200 MHz IDELAYCTRL reference (off adc_dclk) for the ISERDES capture.
 set REFCLK_PIN  [get_bd_pins adc_mmcm/clk_out2]   ;# 200 MHz IDELAYCTRL ref
 
 # ============================================================================
@@ -75,7 +76,9 @@ set_property -dict [list \
     CONFIG.PCW_EN_CLK0_PORT {1} \
     CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {125} \
 ] $ps
-connect_bd_net $CLK_PIN [get_bd_pins ps_0/M_AXI_GP0_ACLK]
+# Fabric/AXI clock = PS FCLK_CLK0 (125 MHz, independent of the ADC).
+set CLK_PIN [get_bd_pins ps_0/FCLK_CLK0]
+connect_bd_net [get_bd_pins ps_0/FCLK_CLK0] [get_bd_pins ps_0/M_AXI_GP0_ACLK]
 
 # ============================================================================
 # AXI Interconnect: 1 slave (PS), 2 masters (register bank, streaming BRAM ctrl)
