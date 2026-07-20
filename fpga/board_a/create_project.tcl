@@ -96,6 +96,24 @@ set_property PROCESSING_ORDER LATE   [get_files $timing_xdc]
 # Build the block design (sets system_wrapper as the synthesis top).
 source [file join $script_dir "create_block_design.tcl"]
 
+# --- Implementation effort ---------------------------------------------------
+# Enable physical optimisation (pre- and post-route). The critical path is inside the
+# PID integrator: i_increment_s2_reg -> integrator_state_reg, 16 logic levels with 13
+# CARRY4 (a 32-bit add plus the anti-windup saturation compares) in one 8 ns period.
+# It came in at 7.9 ns and flips sign with placement luck: +0.292 ns on one build,
+# -0.066 ns on the next with no RTL change.
+#
+# NOTE: this path is NOT a multicycle candidate, though it looks like one. The PID only
+# updates on a new measurement (~10-20 kHz), so it is tempting to relax it -- but
+# pid_controller.v launches i_increment_s2 on valid_s1 and captures integrator_state on
+# valid_s2, which is the VERY NEXT cycle. The data genuinely has one clock period.
+# A set_multicycle_path here would close timing by asserting something false and would
+# corrupt the integrator on silicon. If phys_opt cannot hold this path, the correct fix
+# is to pipeline the integrator adder in the framework (a gated change), not to weaken
+# the constraint.
+set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED            true [get_runs impl_1]
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+
 puts "\n=== Project ready ==="
 puts "  Synthesis/impl/bitstream: vivado -mode batch -source fpga/board_a/build.tcl"
 puts "  Gate on WNS >= 0."
