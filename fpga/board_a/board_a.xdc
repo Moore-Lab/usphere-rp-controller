@@ -84,11 +84,10 @@ create_clock -name adc_dclk -period 4.000 [get_ports adc_dclk_i_p]
 # -include_generated_clocks is equally essential on adc_dclk: adc366x_top's BUFR /4
 # (and the BUFG behind par_clk_o) auto-derive the 62.5 MHz word clock from it, and
 # that word clock is the SOURCE domain of the measurement CDC below.
-set_clock_groups -asynchronous \
-    -group [get_clocks -include_generated_clocks clk_fpga_0] \
-    -group [get_clocks -include_generated_clocks clk_fpga_3] \
-    -group [get_clocks -include_generated_clocks dac_clk] \
-    -group [get_clocks -include_generated_clocks adc_dclk]
+# >>> MOVED to board_a_timing.xdc (implementation-only). The PS7 clocks
+# (clk_fpga_0 / clk_fpga_3) do not exist while SYNTHESIS reads this file, so
+# set_clock_groups here matched nothing and was silently discarded
+# (CRITICAL WARNING 12-4739 / WARNING 12-627) in every build to date.
 
 ############################################################################
 # MEASUREMENT CDC: ADC word clock (62.5 MHz, adc_dclk/4) -> fabric (125 MHz).
@@ -113,20 +112,16 @@ set_clock_groups -asynchronous \
 #    The previous revision used a -to cell filter, so Vivado silently applied nothing
 #    (CRITICAL WARNING 12-4739) and this bus went unconstrained while timing still
 #    reported WNS >= 0. Constraining to the destination clock is the robust idiom.
-set_max_delay -datapath_only 8.000 \
-    -from [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/wc_buf?_reg[*]}] \
-    -to   [get_clocks clk_fpga_0]
+# >>> MOVED to board_a_timing.xdc (implementation-only): references clk_fpga_0.
 
 # 2. False-path the first synchroniser stage. tog_s1 samples the asynchronous
 #    word-clock toggle and is EXPECTED to go metastable; tog_s2 resolves it. The
 #    ASYNC_REG attribute in the RTL keeps the pair in one slice.
-set_false_path -to [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/tog_s1_reg}]
 
 # Same treatment for the IDELAYCTRL reset synchroniser: rstn_ref_s1 samples the
 # fabric-domain rst_n into the 200 MHz IDELAYCTRL reference domain so that
 # IDELAYCTRL.RST is released SYNCHRONOUSLY to REFCLK (UG471), after >= 60 ns of
 # assertion. Its first stage is an intentional async capture.
-set_false_path -to [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/rstn_ref_s1_reg}]
 
 # Lock-in demod multicycle: the NCO phase + I/Q mix/accumulate integrate only on the
 # adc_stb (62.5 MS/s => every other 125 MHz cycle), so the accumulators' intra-fabric
@@ -167,29 +162,10 @@ set_property PACKAGE_PIN W10 [get_ports adc_datb_i_1_p] ; # ADB1_p
 # Source-synchronous input delays for the 5 serial lanes, referenced to the ADC's
 # returned DCO. Values taken VERBATIM from ref/Z20_ll_board_red_pitaya.xdc
 # (0.000 min / 0.300 max, both edges — the lanes are DDR).
-# Unrolled DELIBERATELY: Vivado does not support 'foreach' in an .xdc (Designutils
-# 20-1307), so the loop that used to be here was skipped in its entirety -- all 20 of
-# these constraints were silently absent from the last build.
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
-set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
-set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
+# >>> MOVED to board_a_timing.xdc: the ADC serial lanes are declared UNTIMED
+# there (deliberately -- capture is established at run time by the IDELAY tap
+# and the frame bitslip search, which static timing cannot model). The
+# acceptance check for this interface is adc_diag.py on hardware.
 
 ############################################################################
 # ADC control + SPI.

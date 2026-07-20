@@ -76,6 +76,17 @@ set_property verilog_define {Z20_LL} [get_filesets sources_1]
 # --- Constraints ---
 add_files -fileset constrs_1 [file join $script_dir "board_a.xdc"]
 
+# Timing exceptions go in a SEPARATE, IMPLEMENTATION-ONLY file. Everything in it
+# references a block-design PS7 clock (clk_fpga_0 / clk_fpga_3) or a cell inside the
+# BD, none of which exist while synthesis reads the constraint set. When these lived
+# in board_a.xdc, Vivado reported "No clocks matched" (12-627) plus CRITICAL WARNING
+# 12-4739 and applied NOTHING -- so the asynchronous clock groups had never actually
+# taken effect, in any Board A build, including ones whose WNS we treated as evidence.
+set timing_xdc [file join $script_dir "board_a_timing.xdc"]
+add_files -fileset constrs_1 $timing_xdc
+set_property USED_IN_SYNTHESIS false [get_files $timing_xdc]
+set_property PROCESSING_ORDER LATE   [get_files $timing_xdc]
+
 # NOTE: sim_primitives.v (ODDR) and sim_xil_stubs.v (IBUF / IBUFDS / IBUFGDS /
 # OBUFDS / BUFG / BUFIO / BUFR / IDELAYE2 / ISERDESE2 / IDELAYCTRL / PLLE2_ADV)
 # are iverilog-only stubs and are deliberately NOT added — Vivado binds the real
