@@ -157,8 +157,38 @@ module adc_frontend_ll #(
     reg  fpll_locked_r, fpll_locked_r2, fpll_locked_r3;
     wire rstn_pll = rst_n & ~(!fpll_locked_r2 && fpll_locked_r3);
 
+    // ---- PLL reference select (BRING-UP DIAGNOSTIC, see below) ---------------
+    // PLL_SRC_PS = 1 : PS FCLK_CLK0 (the fabric clock, known-live 125 MHz)
+    // PLL_SRC_PS = 0 : dac_clk_in   (U18 board oscillator — the reference design's source)
+    //
+    // WHY THIS SWITCH EXISTS. On hardware the front-end PLL does not lock:
+    // adc_debug_status = 0x02, i.e. idelay_ready = 1 but pll_locked = 0, with adc_en
+    // consequently 0 and every ADC sample exactly 0. Everything checkable by inspection
+    // has been verified and is CORRECT: the flat fanin to PLLE2_ADV/CLKIN1 starts at the
+    // dac_clk_i port, the IBUF exists, RST comes from the proper reset tree, U18 is pinned
+    // LVCMOS33 exactly as the reference pins it, and an audit of all 65 of our pin
+    // assignments against the Z20_ll reference found no conflict. So U18 appears to carry
+    // no usable clock under our bitstream, even though it demonstrably does under
+    // RedPitaya's (their bitstream captures a clean sine through the same PLL).
+    //
+    // Two candidates remain and inspection cannot separate them:
+    //   (a) U18 is dead/gated under our bitstream;
+    //   (b) U18 runs at a frequency that puts the VCO out of range. CLKFBOUT_MULT = 8, so
+    //       125 MHz -> 1000 MHz VCO (legal), but e.g. 62.5 MHz -> 500 MHz, BELOW the
+    //       PLLE2 minimum VCO, and the PLL then cannot lock however correct the wiring.
+    // Sourcing the PLL from a clock we KNOW is live and 125 MHz separates them in one
+    // build: if it locks, the fault is U18; if it still does not, the fault is in this
+    // module's PLL/reset logic.
+    //
+    // NOT A PERMANENT ANSWER. A PS FCLK is a PLL-derived fabric clock with materially
+    // worse jitter than the board crystal, and it ultimately clocks ADC SAMPLING via
+    // ADDCLKIN — so it degrades measurement SNR. Revert to PLL_SRC_PS = 0 once U18 is
+    // understood; do not quietly ship the instrument on this path.
+    localparam PLL_SRC_PS = 1'b1;
+    wire pll_ref = PLL_SRC_PS ? clk : dac_clk_in;
+
     red_pitaya_pll_ll i_pll (
-        .clk        (dac_clk_in    ),
+        .clk        (pll_ref       ),
         .rstn       (rstn_pll      ),
         .clk_dclk   (pll_adc_dclk  ),  // CLKOUT0 /2 -> 500 MHz, out to the ADC
         .clk_adc    (pll_adc_clk   ),  // CLKOUT1 /8 -> 125 MHz -45 deg
