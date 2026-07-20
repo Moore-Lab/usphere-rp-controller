@@ -84,3 +84,46 @@ returned DCO at **250 MHz** (we deliberately constrain 4.000 ns, not RedPitaya's
 **Next:** land WP-ADC-FE (vendored `red_pitaya_pll_ll` + `adc366x_top` + wrapper), correct the two
 items the fix must not miss (`adc_rst_o = 0`; DCO period 4.000), rebuild, deploy via the new ADC
 handoff, and confirm `meas_mag` tracks drive amplitude. Then the same rework for Board B.
+
+## ADC bring-up — end of 2026-07-19 session. NOT YET CAPTURING.
+**State:** bitstream builds clean (WNS +0.058, WHS +0.028, TNS/THS 0, all constraints verified as
+actually applied), loads, register bank live, measurement pipeline running. **ADC still reads 0.**
+
+**Confirmed fixed** (each was a real, independent fault):
+| # | fault | evidence it is fixed |
+|---|-------|----------------------|
+| 1 | `adc_rst_o` held the ADC in reset (active-HIGH, not low) | ADC config now survives our bitstream |
+| 2 | ADDCLKIN never generated (DCO looped back as its own input) | PLL + OBUFDS chain now present |
+| 3 | ADC SPI config never applied (v0.94 overlay owns the master) | `scripts/adc_reconfig.sh`; `acquire` proves config persists |
+| 4 | IDELAYCTRL fed 250 MHz (PS FCLK rates are BOOT-set, not bitstream-set) | **`idelay_ready = 1`** — was structurally impossible before |
+| 5 | four constraints silently applying nothing | 0 × 12-4739 / 12-627 / 20-1307 in the log |
+
+**Open — the front-end PLL does not lock** (`adc_debug_status = 0x02`: `idelay_ready=1`,
+`pll_locked=0`, so `adc_en=0`, deserializer disabled, samples exactly 0). Everything statically
+checkable is CORRECT and was verified on the routed checkpoint: flat fanin to `PLLE2_ADV/CLKIN1`
+starts at the `dac_clk_i` port, the IBUF exists, RST comes from the proper reset tree, U18 is pinned
+LVCMOS33 as the reference pins it, and an audit of **all 65** of our pin assignments against the
+Z20_ll reference found **zero** conflicts. Adding the board clock-generator pins
+(`clk_sel_o`/`pll_hi_o`/`pll_lo_o`, V17/U17/V15, values verbatim from the reference) did **not** fix
+it. So U18 carries no usable clock under our bitstream although it demonstrably does under
+RedPitaya's. Two candidates remain, which inspection cannot separate:
+  (a) U18 is dead or gated under our bitstream;
+  (b) U18 runs at a frequency putting the VCO out of range — `CLKFBOUT_MULT = 8`, so 62.5 MHz would
+      give a 500 MHz VCO, below the PLLE2 minimum, and it could never lock however correct the wiring.
+**In flight:** `localparam PLL_SRC_PS = 1` sources the PLL from PS FCLK_CLK0 (known live, 125 MHz).
+If it locks, the fault is U18 and (b) is likely; if not, the fault is in adc_frontend_ll's PLL/reset.
+This is a DIAGNOSTIC, not a shipping answer — a PS FCLK has far worse jitter than the crystal and it
+clocks ADC sampling through ADDCLKIN, so it degrades SNR. Revert once U18 is understood.
+
+**Also open, deliberately not papered over:**
+- BUFG auto-inserted on the 500 MHz ADDCLKIN net exceeds its 2.155 ns min period (WPWS −0.155). The
+  `(* CLOCK_BUFFER_TYPE = "NONE" *)` attempt did NOT take — the buffer is inserted **inside** the
+  vendored PLL module (`u_adc_fe/i_pll/`), so the attribute was on the wrong side of the boundary.
+  Needs a synthesis-side fix that does not edit the vendored file.
+- Record rate is 20030/s where `gate_cycles_com=6250` at 62.5 MS/s implies 10000/s — an exact 2×,
+  suggesting the gate counts fabric cycles not ADC strobes, contradicting INTERFACES §2. Cannot be
+  judged until real samples flow (it was measured with a dead ADC path).
+- Whether Fs is 62.5 or 125 MS/s deserves re-checking: it was measured via RedPitaya's `acquire` at
+  "decimation 1", and if that tool floors decimation at 2 for LL boards the true rate is 125 MS/s —
+  which would also change the DCO arithmetic and the 4.000 ns constraint. Re-derive from
+  `adc_valid_count` once the front-end is alive.
