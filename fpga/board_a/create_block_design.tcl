@@ -13,7 +13,7 @@
 #   ps_0/FCLK_CLK0 = 125 MHz -> fabric + AXI + board_a_top/clk.  VERIFIED WORKING
 #     ON HARDWARE (register magic reads back 0xdeadbeef) — do not move the fabric
 #     onto any ADC-derived clock again.
-#   ps_0/FCLK_CLK1 = 200 MHz -> board_a_top/idelay_refclk (the IDELAYCTRL
+#   ps_0/FCLK_CLK3 = 200 MHz -> board_a_top/idelay_refclk (the IDELAYCTRL
 #     reference the ISERDES input delays need in order to calibrate at all).
 #
 # WP-ADC-FE — WHAT MOVED OUT OF THIS FILE:
@@ -42,8 +42,22 @@ current_bd_design $bd_name
 # ============================================================================
 # Zynq Processing System (7020) — the source of BOTH fabric clocks.
 #
+# THE PS CLOCK RATES BELOW ARE NOT SET BY THIS BITSTREAM. On Zynq the FCLK
+# frequencies come from the PS boot configuration (FSBL / device tree). We hot-load our
+# bitstream into a running RedPitaya Linux, so the live rates are whatever RedPitaya's
+# boot established; the PCW_*_FREQMHZ properties here are only documentation plus what
+# static timing analyses. They MUST match the measured values:
+#     fclk0 = 124999999 Hz (125 MHz)    fclk1 = 249999998 Hz (250 MHz)
+#     fclk2 =  50000000 Hz ( 50 MHz)    fclk3 = 199999998 Hz (200 MHz)
+#   (/sys/kernel/debug/clk/fclk*/clk_rate on 192.168.8.137)
+# This is why the IDELAYCTRL reference is FCLK_CLK3 and NOT FCLK_CLK1: it was originally
+# wired to FCLK_CLK1 with the BD asking for 200 MHz, but that clock actually runs at
+# 250 MHz here -- outside IDELAYCTRL's valid REFCLK range -- so RDY never asserted, the
+# IDELAYE2 taps were never calibrated, the frame lane never aligned, and adc_a/adc_b sat
+# at exactly 0 while the lock-in integrated zeros. RedPitaya use fclk[3] for this exact
+# purpose (red_pitaya_top_ll.sv:300).
 #   FCLK_CLK0 125 MHz : fabric + AXI (VERIFIED on hardware — do not change)
-#   FCLK_CLK1 200 MHz : IDELAYCTRL reference for the ADC front-end's ISERDES
+#   FCLK_CLK3 200 MHz : IDELAYCTRL reference for the ADC front-end's ISERDES
 #                       input delays. Taken from the PS rather than an ADC-derived
 #                       MMCM so it is present and stable regardless of ADC state —
 #                       IDELAYCTRL never calibrates without a live 200 MHz REFCLK.
@@ -61,7 +75,7 @@ set_property -dict [list \
 ] $ps
 # Fabric/AXI clock = PS FCLK_CLK0 (125 MHz, independent of the ADC).
 set CLK_PIN    [get_bd_pins ps_0/FCLK_CLK0]
-set REFCLK_PIN [get_bd_pins ps_0/FCLK_CLK1]   ;# 200 MHz IDELAYCTRL ref
+set REFCLK_PIN [get_bd_pins ps_0/FCLK_CLK3]   ;# 200 MHz IDELAYCTRL ref (MEASURED)
 connect_bd_net [get_bd_pins ps_0/FCLK_CLK0] [get_bd_pins ps_0/M_AXI_GP0_ACLK]
 
 # ============================================================================
@@ -264,5 +278,5 @@ puts "\n=== Block design '$bd_name' created ==="
 puts "  Register bank:   0x40000000 (4K)"
 puts "  Streaming BRAM:  0x40010000 (32K)"
 puts "  Fabric clock:    ps_0/FCLK_CLK0 (125 MHz)"
-puts "  IDELAY refclk:   ps_0/FCLK_CLK1 (200 MHz)"
+puts "  IDELAY refclk:   ps_0/FCLK_CLK3 (200 MHz, measured on hardware)"
 puts "  ADC front-end:   adc_frontend_ll (RTL; raw diff pins, no BD buffers)"

@@ -28,14 +28,15 @@ set_property -dict {IOSTANDARD LVCMOS33  PACKAGE_PIN U18} [get_ports dac_clk_i] 
 create_clock -name dac_clk -period 8.000 [get_ports dac_clk_i]
 
 ############################################################################
-# ADC serial-LVDS clocks (DIFF_SSTL18_I, IOB TRUE)
+# ADC serial-LVDS clocks (DIFF_SSTL18_I; NO IOB TRUE -- these feed IDELAYE2/ISERDESE2,
+# not IOB flops; Vivado rejected it with Place 30-722 x14 on the last build)
 #   adc_dclk_i_p/_n = ADC DCO RETURNED to the FPGA (Y7 p / Y6 n) = the ISERDES
 #                bit clock. An INPUT — it is not derived from any PLL output.
 #   adc_fclk_i_p/_n = frame/word clock, carried as serial lane 0 (Y9 p / Y8 n)
 #   adc_dclk_o_p/_n = ADDCLKIN, the clock the FPGA GENERATES and sends to the ADC
 #                (V11 p / V10 n), driven by the OBUFDS inside adc_frontend_ll
 ############################################################################
-set_property -dict {IOSTANDARD DIFF_SSTL18_I  IOB TRUE} [get_ports [list adc_dclk_i_p adc_dclk_i_n adc_fclk_i_p adc_fclk_i_n adc_dclk_o_p adc_dclk_o_n]]
+set_property -dict {IOSTANDARD DIFF_SSTL18_I} [get_ports [list adc_dclk_i_p adc_dclk_i_n adc_fclk_i_p adc_fclk_i_n adc_dclk_o_p adc_dclk_o_n]]
 
 set_property PACKAGE_PIN Y6  [get_ports adc_dclk_i_n] ; # ADDCLK_n
 set_property PACKAGE_PIN Y7  [get_ports adc_dclk_i_p] ; # ADDCLK_p
@@ -67,9 +68,15 @@ create_clock -name adc_dclk -period 4.000 [get_ports adc_dclk_i_p]
 # the deserializer uses it as the bitslip alignment pattern. Declaring it as a
 # clock described a front-end that does not exist.
 #
-# Three asynchronous domains: the PS fabric clock (clk_fpga_0, 125 MHz), the PS
-# IDELAYCTRL reference (clk_fpga_1, 200 MHz), the board oscillator + everything the
+# Four asynchronous domains: the PS fabric clock (clk_fpga_0, 125 MHz), the PS
+# IDELAYCTRL reference (clk_fpga_3, 200 MHz), the board oscillator + everything the
 # front-end PLL makes from it (dac_clk), and the ADC's returned DCO (adc_dclk).
+#
+# clk_fpga_3, NOT clk_fpga_1. The PS FCLK rates are fixed by the RedPitaya BOOT
+# configuration, not by this bitstream, and were measured on the board as
+# fclk0=125, fclk1=250, fclk2=50, fclk3=200 MHz. IDELAYCTRL was originally fed from
+# FCLK_CLK1 on the assumption that the BD's 200 MHz request took effect; it does not,
+# so it received 250 MHz -- outside the valid REFCLK range -- and RDY never asserted.
 # The measurement->control handoff out of the deserializer is the single CDC.
 # -include_generated_clocks is essential on dac_clk: the front-end PLL's outputs
 # (500 MHz ADDCLKIN, 125 MHz -45 deg, 250 MHz) are auto-derived generated clocks
@@ -79,7 +86,7 @@ create_clock -name adc_dclk -period 4.000 [get_ports adc_dclk_i_p]
 # that word clock is the SOURCE domain of the measurement CDC below.
 set_clock_groups -asynchronous \
     -group [get_clocks -include_generated_clocks clk_fpga_0] \
-    -group [get_clocks -include_generated_clocks clk_fpga_1] \
+    -group [get_clocks -include_generated_clocks clk_fpga_3] \
     -group [get_clocks -include_generated_clocks dac_clk] \
     -group [get_clocks -include_generated_clocks adc_dclk]
 
@@ -100,9 +107,15 @@ set_clock_groups -asynchronous \
 #    constrain the bus to one fabric clock period, 8.000 ns. This is comfortably
 #    under one word period (16 ns) as required, and it stops the router from
 #    stretching one bit of the bus past the point where the buffer turns over.
+#    NOTE: the destination is given as a CLOCK, not a cell list. The adc_a/adc_b capture
+#    registers are absorbed during optimisation and match NO cell-name pattern -- verified
+#    on the routed checkpoint: 0 hits for *u_adc_fe/adc_?_reg*, while wc_buf?_reg matched 64.
+#    The previous revision used a -to cell filter, so Vivado silently applied nothing
+#    (CRITICAL WARNING 12-4739) and this bus went unconstrained while timing still
+#    reported WNS >= 0. Constraining to the destination clock is the robust idiom.
 set_max_delay -datapath_only 8.000 \
     -from [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/wc_buf?_reg[*]}] \
-    -to   [get_cells -hierarchical -filter {NAME =~ *u_adc_fe/adc_?_reg[*]}]
+    -to   [get_clocks clk_fpga_0]
 
 # 2. False-path the first synchroniser stage. tog_s1 samples the asynchronous
 #    word-clock toggle and is EXPECTED to go metastable; tog_s2 resolves it. The
@@ -134,13 +147,13 @@ set_multicycle_path 2 -setup -from [get_cells -hierarchical -filter {NAME =~ *u_
 set_multicycle_path 1 -hold  -from [get_cells -hierarchical -filter {NAME =~ *u_regs/gate_cycles_com_reg_reg[*]}]
 
 ############################################################################
-# ADC serial-LVDS data lanes (2 per channel; DIFF_SSTL18_I, IOB TRUE)
+# ADC serial-LVDS data lanes (2 per channel; DIFF_SSTL18_I; NO IOB TRUE -- see above)
 #   ch A (x) : ADA0 = U9 p / U8 n ,  ADA1 = W11 p / Y11 n   -> adc_data_i_0/1_p/n
 #   ch B (y) : ADB0 = V8 p / W8 n ,  ADB1 = W10 p / W9 n    -> adc_datb_i_0/1_p/n
 # Each pair goes straight into the IBUFDS[4:0] array inside adc_frontend_ll (with
 # the frame clock as lane 0) — there is no BD buffer in front of them.
 ############################################################################
-set_property -dict {IOSTANDARD DIFF_SSTL18_I  IOB TRUE} [get_ports [list adc_data_i_0_p adc_data_i_0_n adc_data_i_1_p adc_data_i_1_n adc_datb_i_0_p adc_datb_i_0_n adc_datb_i_1_p adc_datb_i_1_n]]
+set_property -dict {IOSTANDARD DIFF_SSTL18_I} [get_ports [list adc_data_i_0_p adc_data_i_0_n adc_data_i_1_p adc_data_i_1_n adc_datb_i_0_p adc_datb_i_0_n adc_datb_i_1_p adc_datb_i_1_n]]
 
 set_property PACKAGE_PIN U8  [get_ports adc_data_i_0_n] ; # ADA0_n
 set_property PACKAGE_PIN U9  [get_ports adc_data_i_0_p] ; # ADA0_p
@@ -154,13 +167,29 @@ set_property PACKAGE_PIN W10 [get_ports adc_datb_i_1_p] ; # ADB1_p
 # Source-synchronous input delays for the 5 serial lanes, referenced to the ADC's
 # returned DCO. Values taken VERBATIM from ref/Z20_ll_board_red_pitaya.xdc
 # (0.000 min / 0.300 max, both edges — the lanes are DDR).
-foreach lane {adc_data_i_0 adc_data_i_1 adc_datb_i_0 adc_datb_i_1 adc_fclk_i} {
-    set lane_ports [get_ports [list ${lane}_p ${lane}_n]]
-    set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 $lane_ports
-    set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 $lane_ports
-    set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 $lane_ports
-    set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 $lane_ports
-}
+# Unrolled DELIBERATELY: Vivado does not support 'foreach' in an .xdc (Designutils
+# 20-1307), so the loop that used to be here was skipped in its entirety -- all 20 of
+# these constraints were silently absent from the last build.
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_data_i_0_p adc_data_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_data_i_1_p adc_data_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_datb_i_0_p adc_datb_i_0_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_datb_i_1_p adc_datb_i_1_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -min -add_delay 0.000 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
+set_input_delay -clock [get_clocks adc_dclk] -clock_fall -max -add_delay 0.300 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -min -add_delay 0.000 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
+set_input_delay -clock [get_clocks adc_dclk]              -max -add_delay 0.300 [get_ports [list adc_fclk_i_p adc_fclk_i_n]]
 
 ############################################################################
 # ADC control + SPI.
