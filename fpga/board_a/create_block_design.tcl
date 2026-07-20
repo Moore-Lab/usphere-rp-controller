@@ -70,8 +70,8 @@ set_property -dict [list \
     CONFIG.PCW_USE_M_AXI_GP0 {1} \
     CONFIG.PCW_EN_CLK0_PORT {1} \
     CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {125} \
-    CONFIG.PCW_EN_CLK1_PORT {1} \
-    CONFIG.PCW_FPGA1_PERIPHERAL_FREQMHZ {200} \
+    CONFIG.PCW_EN_CLK3_PORT {1} \
+    CONFIG.PCW_FPGA3_PERIPHERAL_FREQMHZ {200} \
 ] $ps
 # Fabric/AXI clock = PS FCLK_CLK0 (125 MHz, independent of the ADC).
 set CLK_PIN    [get_bd_pins ps_0/FCLK_CLK0]
