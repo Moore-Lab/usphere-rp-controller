@@ -431,3 +431,36 @@ not fail the build:
 **Lesson:** `WNS ≥ 0` is only as meaningful as the constraints that were actually applied. Grep the
 build log for 12-4739 / 20-1307 / "No clocks matched" and confirm exceptions with `report_exceptions`
 before treating a timing number as evidence.
+
+### A second silent clock fault: a BUFG on the 500 MHz ADDCLKIN (2026-07-19)
+After the FCLK3 fix, setup and hold both closed (WNS +0.058, WHS +0.028, 0 violated paths) — but
+the summary still carried **WPWS −0.155 ns, 1 failing endpoint**, which is easy to skim past because
+the two numbers everyone quotes were green. Chasing it found:
+
+```
+Clock: pll_adc_dclk (500 MHz ADDCLKIN)   Source: u_adc_fe/i_pll/pll/CLKOUT0
+Min Period   BUFG/I   Required 2.155   Actual 2.000   Slack -0.155
+Pin: u_adc_fe/i_pll/pll_adc_dclk_BUFG_inst/I   (BUFGCTRL_X0Y18)
+```
+
+**Vivado auto-inserts a BUFG on PLL clock outputs**, and had done so on the ADDCLKIN net — despite
+the RTL comment on that very wire asserting it went "unbuffered, straight to OBUFDS". A 7-series
+BUFG has a minimum period of **2.155 ns (~464 MHz)**; ADDCLKIN is **500 MHz**, so the clock the FPGA
+sends the ADC was being pushed through a global buffer ~8% beyond its rated limit. ADDCLKIN is the
+one signal without which the ADC cannot serialise anything, and a degraded clock there yields silent
+all-zero capture — **indistinguishable at the register level from the IDELAYCTRL fault**, so this is
+plausibly a co-cause rather than a footnote. Fixed with `(* CLOCK_BUFFER_TYPE = "NONE" *)` on the
+net; the reference drives OBUFDS directly off CLKOUT0 (red_pitaya_top_ll.sv:295).
+
+**Three lessons, all the same shape — the design silently disagreed with its own documentation:**
+1. A comment saying a net is unbuffered does not make it so. The tool inserts things. Check the
+   implemented design, not the source.
+2. **"Timing clean" is not WNS ≥ 0.** WNS and WHS were both positive and green while a clock feeding
+   an external device ran past its buffer's rated limit. Read WPWS/TPWS too, and read the *final*
+   post-route-phys-opt report — the intermediate `_routed.rpt` still showed 4 violated paths that
+   phys_opt had since fixed, so quoting the wrong file would have been wrong in the other direction.
+3. Every fault in this front-end has produced the **identical** symptom: `meas_* == 0`. ADC held in
+   reset, no ADDCLKIN, missing SPI config, IDELAYCTRL at the wrong frequency, and now an
+   over-clocked BUFG — five distinct causes, one indistinguishable observation. That is precisely
+   why the §1.1 diagnostic registers were worth a build cycle: without them, each fix is a guess
+   validated only by the absence of a symptom that several other bugs also produce.
