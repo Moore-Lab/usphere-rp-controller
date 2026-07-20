@@ -127,3 +127,49 @@ clocks ADC sampling through ADDCLKIN, so it degrades SNR. Revert once U18 is und
   "decimation 1", and if that tool floors decimation at 2 for LL boards the true rate is 125 MS/s —
   which would also change the DCO arithmetic and the 4.000 ns constraint. Re-derive from
   `adc_valid_count` once the front-end is alive.
+
+### End-of-session state (2026-07-19, late) — READ THIS FIRST NEXT SESSION
+**Board is left with RedPitaya's v0.94 bitstream loaded** (a known-good state; `acquire` works).
+Our latest bitstream is at `fpga/board_a/vivado/.../impl_1/system_wrapper.bit`; deploy with
+`scripts/deploy_board_a.sh`, then `python3 fpga/board_a/adc_diag.py` on the board.
+
+**Latest hardware reading (our bitstream, PLL sourced from PS FCLK_CLK0):**
+```
+adc_debug_status = 0x07   pll_locked=1  idelay_ready=1  adc_en=1  dv_level=0  tog=0
+adc_valid_count  = 0 pulses/s
+adc_frame_debug  : bitslip_cnt=0 churn=0 dv_rise=0 a_changed=0 a_or=0x0000
+```
+= **diagnostic case D: the word clock never starts — no DCO returns from the ADC.**
+
+**What is now PROVEN, not assumed:**
+- The ADC is healthy, is correctly configured, and **its configuration survives our bitstream** —
+  re-verified at end of session: load ours, then load v0.94 *without* `-C2`, and `acquire` returns a
+  clean sine. So the SPI/config path and `adc_rst_o = 0` are both correct.
+- Our PLL, reset tree, IDELAYCTRL and enable sequencer are all correct — they demonstrably work when
+  the PLL is given a live reference (`pll_locked=1`, `idelay_ready=1`, `adc_en=1`).
+- **U18 does not drive our PLL**, though RedPitaya's design locks from the same pin. Every static
+  check passed: flat fanin to `CLKIN1` starts at `dac_clk_i`, the IBUF exists, the pin/IOSTANDARD
+  match the reference, and an audit of all 65 pins found no conflict. Adding the board
+  clock-generator pins (V17/U17/V15, reference values) changed nothing.
+
+**The one remaining question: is ADDCLKIN actually leaving the FPGA?** Everything upstream of it is
+verified good and everything downstream is dead, so the fault is at or immediately around that pin.
+
+**Next experiments, in order of value:**
+1. **Scope ADDCLKIN (V11/V10)** and U18 directly. This is now the fastest path — it settles both
+   open questions in minutes and would have been cheaper than the last three build cycles.
+2. **Measure U18 in fabric**: a counter clocked by `dac_clk_in` sampled against FCLK_CLK0, exposed in
+   a debug register. Distinguishes "dead" from "alive at an unexpected frequency" — and if it is
+   62.5 MHz, `CLKFBOUT_MULT = 8` puts the VCO at 500 MHz, below the PLLE2 minimum, which would
+   explain the lock failure completely and mean the fix is a different MULT, not a different source.
+3. **Re-derive Fs from `adc_valid_count`** once capture works. The 62.5000 MS/s figure came from
+   RedPitaya's `acquire` at "decimation 1"; if that tool floors decimation at 2 for LL boards the
+   real rate is 125 MS/s, which changes the DCO arithmetic and the 4.000 ns constraint.
+4. The BUFG on ADDCLKIN is **still present** after three attempts (RTL attribute on the receiving
+   wire, XDC net constraint, and the attribute on the vendored PLL's output port — all three applied
+   nothing, silently, each producing a bit-identical design). It is probably NOT the blocker: a BUFG
+   run 8% over spec degrades a clock rather than deleting it. Treat as secondary until (1) rules on it.
+
+**Standing caution:** four separate edits this session appeared to succeed but changed nothing (a
+CRLF-mismatched multi-line replace, and the three BUFG attempts). Verify every fix against the
+implemented artefact — `grep` the netlist/report — never against the fact that the tool exited 0.
