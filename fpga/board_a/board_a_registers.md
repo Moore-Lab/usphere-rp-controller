@@ -7,7 +7,7 @@ Board A (SLAVE) of the two-board usphere feedback controller — the two centre-
 - Base address: `0x40000000`
 - Data width: 32 bits
 - Address span: `0x100` bytes (8 address bits)
-- Registers: 37
+- Registers: 41
 
 | Offset | Name | Access | Reset | Fields | Description |
 |--------|------|--------|-------|--------|-------------|
@@ -49,3 +49,11 @@ Board A (SLAVE) of the two-board usphere feedback controller — the two centre-
 | `0x88` | `meas_i_y` | ro (in) | `0x0` |  | y demodulated in-phase (I) lock-in output (int32). |
 | `0x8c` | `meas_q_y` | ro (in) | `0x0` |  | y demodulated quadrature (Q) lock-in output (int32). |
 | `0x90` | `meas_mag_y` | ro (in) | `0x0` |  | y magnitude over the gate. |
+| `0x94` | `adc_debug_status` | ro (in) | `0x0` | [0] pll_locked (adc_frontend_ll PLLE2 locked); [1] idelay_ready (IDELAYCTRL RDY (tap calibration complete)); [2] adc_en (enable-sequencer output feeding adc366x_top cfg_en_i); [3] adc_dv_level (adc366x_top adc_dv_o level (frame lane reads 8'hFF/8'h00)); [4] toggle_sync (fabric-domain synchronised state of the word-clock CDC toggle) | ADC front-end liveness flags. Each bit is independently 2-FF synchronised into the register-bank clock domain; they are status bits and are NOT mutually coherent (no common capture instant).
+ |
+| `0x98` | `adc_valid_count` | ro (in) | `0x0` |  | Free-running 32-bit count of adc_valid pulses in the FABRIC domain. THE key number: 0 = the deserializer never handed a word across the CDC; incrementing at ~62.5e6/s = the front-end is alive and delivering samples.
+ |
+| `0x9c` | `adc_raw_sample` | ro (in) | `0x0` |  | Most recent captured sample pair, {adc_b[15:0], adc_a[15:0]} — i.e. [31:16] = channel B (y), [15:0] = channel A (x). Distinguishes "no words arriving" from "words arriving but constant/garbage".
+ |
+| `0xa0` | `adc_frame_debug` | ro (in) | `0x0` | [15:0] adc_a_or (sticky bitwise-OR of every captured adc_a); [18:16] bitslip_cnt (synchronised cfg_bslip_o (adc366x_top barrel-shift search position)); [19] adc_a_changed (sticky - a captured adc_a differed from the first one captured); [27:20] bitslip_churn (saturating count of observed bitslip_cnt changes (searching vs settled)); [31:28] dv_rise_count (saturating count of adc_dv_o rising edges (alignment-acquired events)) | Frame/alignment evidence derived from OUTSIDE the vendored adc366x_top (which stays byte-identical). See INTERFACES.md §1 for what this does and does not prove.
+ |

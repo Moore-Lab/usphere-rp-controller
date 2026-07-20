@@ -187,6 +187,11 @@ module board_a_top #(
     wire [31:0] lockin_ref_tw_y, drive_amplitude_y, pid_setpoint_y, pid_gains_y, nco_shift_y;
     wire [31:0] pid_output_y, pid_status_y, meas_i_y, meas_q_y, meas_mag_y;
 
+    // WP-ADC-DEBUG: read-only ADC bring-up diagnostics (0x94..0xa0). Driven
+    // straight from adc_frontend_ll's observation taps; not consumed by any
+    // datapath. PENDING SIGN-OFF (INTERFACES §1).
+    wire [31:0] adc_debug_status, adc_valid_count, adc_raw_sample, adc_frame_debug;
+
     // control field decode (board_a_registers.md: control @0x00)
     wire sys_enable   = control[0];
     wire dac_enable   = control[1];
@@ -237,6 +242,10 @@ module board_a_top #(
         .meas_i_y_i             (meas_i_y),
         .meas_q_y_i             (meas_q_y),
         .meas_mag_y_i           (meas_mag_y),
+        .adc_debug_status_i     (adc_debug_status),
+        .adc_valid_count_i      (adc_valid_count),
+        .adc_raw_sample_i       (adc_raw_sample),
+        .adc_frame_debug_i      (adc_frame_debug),
 
         .S_AXI_ACLK    (S_AXI_ACLK),
         .S_AXI_ARESETN (S_AXI_ARESETN),
@@ -310,7 +319,15 @@ module board_a_top #(
         .adc_a          (adc_a),          // -> x lane adc_sample
         .adc_b          (adc_b),          // -> y lane adc_sample
         .adc_valid      (adc_valid),      // deserialized-sample strobe
-        .pll_locked     (adc_pll_locked)
+        .pll_locked     (adc_pll_locked),
+
+        // WP-ADC-DEBUG observation taps -> read-only registers 0x94..0xa0.
+        // Pure observation: adc_frontend_ll section 8 drives these from leaf
+        // registers that nothing in the receive path or the datapath reads.
+        .dbg_status      (adc_debug_status),
+        .dbg_valid_count (adc_valid_count),
+        .dbg_raw_sample  (adc_raw_sample),
+        .dbg_frame       (adc_frame_debug)
     );
 
     // =====================================================================
