@@ -189,6 +189,16 @@ connect_bd_net $REFCLK_PIN [get_bd_pins board_a_top_0/idelay_refclk]
 create_bd_port -dir I dac_clk_i
 connect_bd_net [get_bd_ports dac_clk_i] [get_bd_pins board_a_top_0/dac_clk_i]
 
+# Board clock-generator control (V17/U17/V15). pll_hi/pll_lo configure the generator that
+# drives U18 (dac_clk_i) -- the reference for the whole ADC front-end PLL. Without them U18
+# is dead, the PLL never locks, adc_en never asserts, and every ADC sample reads exactly 0
+# (observed on hardware: adc_debug_status = 0x02, idelay_ready=1 but pll_locked=0).
+# NOTE: foreach is fine HERE -- this is a real Tcl script. It is only .xdc that forbids it.
+foreach cgport {clk_sel_o pll_hi_o pll_lo_o} {
+    create_bd_port -dir O $cgport
+    connect_bd_net [get_bd_ports $cgport] [get_bd_pins board_a_top_0/$cgport]
+}
+
 # ADC differential inputs: returned DCO (bit clock), frame clock, 4 data lanes.
 foreach p {
     adc_dclk_i_p adc_dclk_i_n

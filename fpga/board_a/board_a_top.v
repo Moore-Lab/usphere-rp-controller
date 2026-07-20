@@ -118,6 +118,20 @@ module board_a_top #(
     output wire                          adc_rst_o,   // ADC reset (ACTIVE HIGH; held deasserted)
     output wire                          adc_pdn_o,   // ADC power-down (active-high)
 
+    // --- BOARD CLOCK-GENERATOR CONTROL (V17 / U17 / V15) ----------------------
+    // These configure the on-board clock generator that produces the 125 MHz on
+    // U18 (dac_clk_i) — the reference for the ENTIRE ADC front-end PLL.
+    //
+    // Omitting them is not benign. With pll_hi_o / pll_lo_o undriven the generator
+    // is not configured, U18 carries nothing, the front-end PLL never locks, adc_en
+    // (gated on lock) never asserts, and the deserializer is held disabled — so
+    // every ADC sample reads exactly 0. That was observed directly on hardware:
+    // adc_debug_status = 0x02, i.e. idelay_ready = 1 but pll_locked = 0.
+    // Values are the reference's (red_pitaya_top_ll.sv:352-354).
+    output wire                          clk_sel_o,   // 1=internal 0=external; Hi-Z (set from Expansion IO)
+    output wire                          pll_hi_o,
+    output wire                          pll_lo_o,
+
     // --- DAC dual parallel bus (dac_interface_ll; 65-16 TI) --------------------
     output wire [13:0]                   dac_data_o,  // ch A (x drive)
     output wire [13:0]                   dac_datb_o,  // ch B (y drive)
@@ -358,6 +372,16 @@ module board_a_top #(
     // Drive 0 = reset DEASSERTED. Driving 1 holds the AD3663 in permanent reset.
     assign adc_rst_o  = 1'b0;   // ACTIVE-HIGH reset held deasserted
     assign adc_pdn_o  = 1'b0;   // powered up (power-down deasserted)
+
+    // Board clock-generator control. Verbatim from red_pitaya_top_ll.sv:352-354.
+    // pll_hi/pll_lo configure the generator that drives U18 (dac_clk_i), which is the
+    // reference for the whole ADC front-end PLL — leaving them undriven leaves U18 dead
+    // and pll_locked stuck at 0, which reads out as all-zero ADC samples.
+    // clk_sel is deliberately Hi-Z: the source select is asserted from the Expansion IO,
+    // not by the PL, so driving it here would fight the board.
+    assign clk_sel_o = 1'bz;
+    assign pll_hi_o  = 1'b0;
+    assign pll_lo_o  = 1'b1;
 
     // =====================================================================
     // Two CoM lock-in lanes (x, y)

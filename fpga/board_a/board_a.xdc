@@ -261,3 +261,22 @@ set_property PACKAGE_PIN G14 [get_ports {led_o[5]}]
 set_property PACKAGE_PIN J15 [get_ports {led_o[6]}]
 set_property PACKAGE_PIN J14 [get_ports {led_o[7]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {led_o[*]}]
+
+############################################################################
+# BOARD CLOCK-GENERATOR CONTROL — pins verbatim from the Z20_ll reference
+# (Z20_ll_board_red_pitaya.xdc:127-130).
+#
+# These configure the on-board generator that produces the 125 MHz on U18
+# (dac_clk_i), which is the reference for the ENTIRE ADC front-end PLL. The
+# earlier revisions of this design did not have these ports at all, so the
+# generator was left unconfigured: U18 carried nothing, the front-end PLL never
+# locked, adc_en (gated on lock) never asserted, and every ADC sample read
+# exactly 0. Confirmed on hardware — adc_debug_status = 0x02, i.e.
+# idelay_ready = 1 (IDELAYCTRL fine) but pll_locked = 0.
+############################################################################
+set_property IOSTANDARD LVCMOS33 [get_ports clk_sel_o]
+set_property IOSTANDARD LVCMOS33 [get_ports pll_hi_o]
+set_property IOSTANDARD LVCMOS33 [get_ports pll_lo_o]
+set_property PACKAGE_PIN V17 [get_ports clk_sel_o] ; # CLK_SEL  (driven Hi-Z)
+set_property PACKAGE_PIN U17 [get_ports pll_hi_o]  ; # PLL_HI
+set_property PACKAGE_PIN V15 [get_ports pll_lo_o]  ; # PLL_LO
