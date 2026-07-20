@@ -110,7 +110,15 @@ module adc_frontend_ll #(
     output reg  signed [15:0] adc_a,    // channel A sample (IN1)
     output reg  signed [15:0] adc_b,    // channel B sample (IN2)
     output reg                adc_valid,
-    output wire               pll_locked
+    output wire               pll_locked,
+
+    // --- WP-ADC-DEBUG: read-only bring-up observation taps (section 8) -------
+    //     All in the FABRIC (clk) domain, all pure observation. Nothing here
+    //     feeds back into the receive path, the CDC, or the datapath.
+    output wire [31:0]        dbg_status,        // -> adc_debug_status  @0x94
+    output wire [31:0]        dbg_valid_count,   // -> adc_valid_count   @0x98
+    output wire [31:0]        dbg_raw_sample,    // -> adc_raw_sample    @0x9c
+    output wire [31:0]        dbg_frame          // -> adc_frame_debug   @0xa0
 );
 
     // =====================================================================
@@ -355,10 +363,142 @@ module adc_frontend_ll #(
         end
     end
 
-    // Diagnostics not brought out in v1: IDELAYCTRL ready, the auto-alignment
-    // bitslip count, and the spare PLL outputs. Kept explicit so the intent is
-    // unambiguous (candidates for a status register at bring-up).
-    wire _unused_ok = &{1'b0, idly_rdy, adc_bitslip,
+    // =====================================================================
+    // 8. WP-ADC-DEBUG — READ-ONLY bring-up observation taps.
+    //
+    // PURELY OBSERVATIONAL. Every register below is a leaf: nothing here drives
+    // the PLL, the enable sequencer, adc366x_top, the ping-pong CDC, or adc_a/
+    // adc_b/adc_valid. Deleting this whole section leaves the receive path
+    // bit-identical. That is deliberate — this instrumentation exists to observe
+    // a fault, and it must not perturb what it is observing.
+    //
+    // WHAT IT ANSWERS. On hardware the measurement pipeline runs (records are
+    // emitted steadily) while meas_i/q/mag read EXACTLY 0. adc_a/adc_b only
+    // update on a tog_edge in section 7, and that edge only ever fires if
+    // adc366x_top qualifies a word (adc_dat_rdv, i.e. bitslip_val, high only
+    // while the frame lane reads 8'hFF or 8'h00). If ANY link in the chain is
+    // dead — PLL unlocked, IDELAYCTRL never ready, adc_en never asserted, or the
+    // frame never aligning — no transfer ever happens and adc_a/adc_b hold their
+    // reset value of exactly 0 forever. These taps identify WHICH link.
+    //
+    // CLOCK DOMAINS. Four source domains feed this section:
+    //   pll_locked   PLL/async  -> 2-FF synchronised here
+    //   idly_rdy     REFCLK     -> 2-FF synchronised here (IDELAYCTRL RDY)
+    //   adc_dat_rdv  word clock -> 2-FF synchronised here
+    //   adc_bitslip  word clock -> 2-FF synchronised here (3 bits, see caveat)
+    //   adc_en, tog_s2, adc_valid, adc_a/adc_b   ALREADY in the fabric domain
+    // Every counter below is clocked by `clk` off already-fabric-domain inputs,
+    // so this section adds NO new asynchronous crossing beyond the four 2-FF
+    // synchronisers named above. These are status/diagnostic bits: no coherency
+    // between them is claimed or required.
+    // =====================================================================
+
+    // --- 8a. 2-FF synchronisers for the off-fabric-domain status bits -------
+    (* ASYNC_REG = "TRUE" *) reg       dbg_pll_s1   = 1'b0, dbg_pll_s2   = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg       dbg_rdy_s1   = 1'b0, dbg_rdy_s2   = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg       dbg_dv_s1    = 1'b0, dbg_dv_s2    = 1'b0;
+    // adc_bitslip is a 3-bit BUS crossing domains without a handshake, so a read
+    // taken while it increments can show a torn value. That is acceptable and is
+    // documented in INTERFACES.md: the bus is used for "is it CHANGING" (churn),
+    // not for its exact instantaneous value.
+    (* ASYNC_REG = "TRUE" *) reg [2:0] dbg_bsl_s1   = 3'h0, dbg_bsl_s2   = 3'h0;
+    reg                                dbg_dv_s3    = 1'b0;   // dv edge-detect delay
+    reg [2:0]                          dbg_bsl_s3   = 3'h0;   // bitslip change-detect delay
+
+    always @(posedge clk) begin
+        dbg_pll_s1 <= pll_locked;   dbg_pll_s2 <= dbg_pll_s1;
+        dbg_rdy_s1 <= idly_rdy;     dbg_rdy_s2 <= dbg_rdy_s1;
+        dbg_dv_s1  <= adc_dat_rdv;  dbg_dv_s2  <= dbg_dv_s1;  dbg_dv_s3  <= dbg_dv_s2;
+        dbg_bsl_s1 <= adc_bitslip;  dbg_bsl_s2 <= dbg_bsl_s1; dbg_bsl_s3 <= dbg_bsl_s2;
+    end
+
+    // --- 8b. adc_valid counter — THE key number ----------------------------
+    // Free-running, never cleared except by reset. 0 after seconds of running
+    // means the deserializer has NEVER handed a word across the CDC. Incrementing
+    // at ~62.5e6/s means the front-end is alive and the fault is downstream.
+    reg [31:0] dbg_vcount = 32'h0;
+
+    // --- 8c. last captured sample pair -------------------------------------
+    // Captured from adc_a/adc_b (already fabric domain) on the same adc_valid
+    // that updates them, one cycle later. Distinguishes "no words" from "words
+    // arriving but constant/garbage".
+    reg [31:0] dbg_sample = 32'h0;
+
+    // --- 8d. frame/alignment evidence --------------------------------------
+    // adc_a_or : sticky bitwise-OR over every captured adc_a. Non-zero proves at
+    //            least one bit of channel A has been seen high at least once.
+    // adc_a_changed : sticky, set when a captured adc_a differs from the FIRST
+    //            one captured. This is what separates "constant" from "varying" —
+    //            adc_a_or alone cannot (a stuck 0xFFFF ORs to 0xFFFF forever).
+    // bitslip_churn : saturating count of observed changes in the synchronised
+    //            adc366x_top barrel-shift search position. adc366x_top increments
+    //            slip_cnt every time the frame lane fails the FF/00 test, so a
+    //            churning count = the search is running but never settling, a
+    //            frozen count with dv high = aligned, a frozen count at 0 with dv
+    //            low = the word clock itself is not running.
+    // dv_rise_count : saturating count of adc_dv_o rising edges = alignment
+    //            ACQUISITION events (adc_dv_o is a level, not a per-sample pulse).
+    reg [15:0] dbg_a_or       = 16'h0;
+    reg        dbg_a_seen     = 1'b0;    // have we captured a first adc_a yet?
+    reg [15:0] dbg_a_first    = 16'h0;
+    reg        dbg_a_changed  = 1'b0;
+    reg [7:0]  dbg_bsl_churn  = 8'h0;
+    reg [3:0]  dbg_dv_rise    = 4'h0;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            dbg_vcount    <= 32'h0;
+            dbg_sample    <= 32'h0;
+            dbg_a_or      <= 16'h0;
+            dbg_a_seen    <= 1'b0;
+            dbg_a_first   <= 16'h0;
+            dbg_a_changed <= 1'b0;
+            dbg_bsl_churn <= 8'h0;
+            dbg_dv_rise   <= 4'h0;
+        end else begin
+            // adc_valid is the fabric-domain strobe generated in section 7.
+            if (adc_valid) begin
+                dbg_vcount <= dbg_vcount + 32'h1;   // free-running; wraps, by design
+                dbg_sample <= {adc_b, adc_a};
+                dbg_a_or   <= dbg_a_or | adc_a;
+                if (!dbg_a_seen) begin
+                    dbg_a_seen  <= 1'b1;
+                    dbg_a_first <= adc_a;
+                end else if (adc_a != dbg_a_first) begin
+                    dbg_a_changed <= 1'b1;          // sticky
+                end
+            end
+
+            // Saturating counters — they answer "did this ever happen, and roughly
+            // how often", so sticking at max is the correct behaviour.
+            if ((dbg_bsl_s2 != dbg_bsl_s3) && (dbg_bsl_churn != 8'hFF))
+                dbg_bsl_churn <= dbg_bsl_churn + 8'h1;
+
+            if ((dbg_dv_s2 && !dbg_dv_s3) && (dbg_dv_rise != 4'hF))
+                dbg_dv_rise <= dbg_dv_rise + 4'h1;
+        end
+    end
+
+    // --- 8e. register views -------------------------------------------------
+    assign dbg_status = {27'h0,
+                         tog_s2,          // [4] fabric-domain CDC toggle state
+                         dbg_dv_s2,       // [3] adc366x_top adc_dv_o level
+                         adc_en,          // [2] enable-sequencer output
+                         dbg_rdy_s2,      // [1] IDELAYCTRL RDY
+                         dbg_pll_s2};     // [0] PLL locked
+
+    assign dbg_valid_count = dbg_vcount;
+    assign dbg_raw_sample  = dbg_sample;
+
+    assign dbg_frame = {dbg_dv_rise,      // [31:28] alignment-acquired events (sat)
+                        dbg_bsl_churn,    // [27:20] bitslip search churn (sat)
+                        dbg_a_changed,    // [19]    adc_a ever varied
+                        dbg_bsl_s2,       // [18:16] bitslip search position
+                        dbg_a_or};        // [15:0]  sticky OR over adc_a
+
+    // Still-unused: the spare PLL outputs (Board A's DAC/PWM run off the fabric
+    // clock). idly_rdy and adc_bitslip are now observed above, not discarded.
+    wire _unused_ok = &{1'b0,
                         pll_dac_clk_1x, pll_dac_clk_1p, pll_ser_clk, pll_pwm_clk};
 
 endmodule

@@ -84,6 +84,77 @@ per-axis register lists to preserve the frozen axis-letter names (`_x/_y/_z`).*
 | `lock_status` | ro | `locked[0]` |
 | `lock_target_tw`, `lock_ramp_rate`, `lock_capture_win` | rw | lock-acquisition ramp params |
 
+<!-- ===================== BEGIN: PENDING SIGN-OFF ===================== -->
+### §1.1 Bring-up diagnostics — Board A (**PENDING SIGN-OFF, NOT FROZEN**)
+
+> **Status: this subsection is a contract EXTENSION, not part of the GATE 1 freeze.** It was added
+> (WP-ADC-DEBUG, branch `wp/WP-ADC-DEBUG`) to unblock hardware bring-up of the Board A ADC receive
+> path. **It requires the human's sign-off before it is considered frozen.** Everything above this
+> block is unchanged frozen contract text.
+>
+> **What it does and does not do.** It adds **four read-only registers at previously-unused offsets
+> (`0x94`–`0xa0`)** on Board A only. It **moves nothing**: no existing register changes offset, name,
+> access, reset, or field layout (`0x3c`/`0x40` were already `decouple_coeff_0/1`, so the block
+> starts after `meas_mag_y` @`0x90`). No register here is written by software or read by the PL
+> datapath — it is **observation only**, deliberately incapable of perturbing what it observes.
+
+**Why.** On hardware (192.168.8.137) the measurement pipeline demonstrably **runs** —
+`buffer_write_count` increments steadily with `buffer_enable=1` — while `meas_i_x`/`meas_q_x`/
+`meas_mag_x`/`meas_mag_y` read **exactly 0** at every drive amplitude. The ADC itself is healthy and
+its SPI configuration survives our bitstream. `adc_a`/`adc_b` are fabric-domain registers that update
+only on a toggle edge from the word-clock domain, and that toggle flips only when `adc366x_top`
+qualifies a word. If the PLL never locks, IDELAYCTRL never becomes ready, `adc_en` never asserts, or
+the frame lane never aligns, no transfer ever occurs and `adc_a`/`adc_b` hold their reset value of
+exactly 0 forever — precisely the symptom. These registers identify **which**.
+
+| Offset | Register | Acc | Meaning |
+|--------|----------|-----|---------|
+| `0x94` | `adc_debug_status` | ro | `pll_locked[0]`, `idelay_ready[1]` (IDELAYCTRL RDY), `adc_en[2]` (enable-sequencer output), `adc_dv_level[3]` (`adc366x_top.adc_dv_o` level = frame aligned), `toggle_sync[4]` (fabric-domain CDC toggle state) |
+| `0x98` | `adc_valid_count` | ro | free-running 32-bit count of `adc_valid` pulses in the **fabric** domain |
+| `0x9c` | `adc_raw_sample` | ro | `{adc_b[15:0], adc_a[15:0]}` — most recent captured sample pair |
+| `0xa0` | `adc_frame_debug` | ro | `adc_a_or[15:0]`, `bitslip_cnt[18:16]`, `adc_a_changed[19]`, `bitslip_churn[27:20]`, `dv_rise_count[31:28]` |
+
+**Reading `adc_valid_count` (`0x98`) — the single most valuable number.**
+`0` after seconds of running ⇒ the deserializer has **never** handed a word across the CDC; the fault
+is at or above the front-end. Incrementing at ~62.5e6/s ⇒ the front-end is alive and the fault is
+downstream of the CDC.
+
+**Reading `adc_frame_debug` (`0xa0`) — what it does and does not tell us.**
+The three files in `fpga/board_a/rp_adc/` are **vendored verbatim and stay byte-identical**, so
+`adc366x_top` was *not* modified to add debug outputs. Everything here is derived from outside it,
+using the ports it already exposes (`cfg_bslip_o`, `adc_dv_o`) plus the captured samples:
+
+- `bitslip_cnt[18:16]` — the synchronised `cfg_bslip_o`, i.e. `adc366x_top`'s barrel-shift search
+  position. **Caveat:** this is a 3-bit bus crossing clock domains without a handshake, so a read
+  taken mid-increment can show a torn value. It is meaningful for *activity*, not for its exact
+  instantaneous value.
+- `bitslip_churn[27:20]` — saturating count of observed `bitslip_cnt` changes. `adc366x_top`
+  increments `slip_cnt` whenever the frame lane fails the `8'hFF`/`8'h00` test, so: **churning** =
+  the search is running but never settling (frame present, alignment failing); **frozen with
+  `adc_dv_level`=1** = aligned and stable; **frozen at 0 with `adc_dv_level`=0** = the word clock
+  itself is not running (no returned DCO / BUFR dead). This last case is the key discriminator.
+- `dv_rise_count[31:28]` — saturating count of `adc_dv_o` **rising edges**. `adc_dv_o` is a *level*,
+  not a per-sample pulse, so this counts alignment-**acquisition** events, not samples.
+- `adc_a_or[15:0]` — sticky bitwise-OR over every captured `adc_a`. Non-zero proves at least one bit
+  of channel A has been seen high at least once.
+- `adc_a_changed[19]` — sticky; set when a captured `adc_a` differs from the first one captured.
+  `adc_a_or` alone **cannot** distinguish constant from varying (a stuck `0xFFFF` ORs to `0xFFFF`
+  forever); this bit is what separates "constant" from "varying".
+
+**What it cannot tell us.** Without touching the vendor file there is no tap on the raw frame-lane
+byte itself, on the per-lane IDELAY tap values, or on `bitslip_val` as a per-sample qualifier. If the
+above proves insufficient to localise the fault, adding a real frame tap would require modifying
+`adc366x_top.sv`, which is a **gate** (it breaks the verbatim-vendoring guarantee) and must be
+decided by the human, not done implicitly.
+
+**Unrelated finding recorded here for the record (NOT addressed by this change).** With
+`gate_cycles_com = 6250` at 62.5 MS/s the record rate should be ~10 000/s; the measured rate is
+~20 030/s, i.e. **2×**. That is consistent with the gate counting 125 MHz fabric cycles rather than
+ADC valid-strobes, which would contradict the `gate_cycles_com` semantics in the shared-header table
+above ("counts ADC valid-strobes, not fabric cycles"). `STROBE_DIV` and the gate were deliberately
+**left untouched** by WP-ADC-DEBUG. This needs its own work package.
+<!-- ====================== END: PENDING SIGN-OFF ====================== -->
+
 ---
 
 ## §2 Measurement-block contract

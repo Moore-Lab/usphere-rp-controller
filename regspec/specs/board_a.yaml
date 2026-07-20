@@ -198,3 +198,61 @@ registers:
     access: ro
     source: input
     description: y magnitude over the gate.
+
+  # ============ ADC bring-up diagnostics (PENDING SIGN-OFF) ============
+  # WP-ADC-DEBUG. READ-ONLY observation taps appended at previously-unused
+  # offsets (0x94..0xa0). Nothing above this block moves: 0x3c/0x40 are already
+  # decouple_coeff_0/1, so the diagnostics start after meas_mag_y @0x90.
+  #
+  # WHY: hardware (192.168.8.137) shows the measurement pipeline RUNNING
+  # (buffer_write_count increments steadily) while meas_i/q/mag read EXACTLY 0.
+  # adc_a/adc_b are fabric-domain registers that only update on a toggle edge
+  # from the word-clock domain, and that toggle only flips when adc366x_top
+  # qualifies a word. If the PLL never locks, or IDELAYCTRL never becomes ready,
+  # or adc_en never asserts, or the frame lane never aligns, no transfer ever
+  # happens and adc_a/adc_b sit at their reset value of exactly 0 forever —
+  # exactly the observed symptom. These registers say WHICH.
+  #
+  # This is a contract EXTENSION and is NOT frozen until the human signs it off
+  # (INTERFACES.md §1, "Bring-up diagnostics"). Observation only: no bit of this
+  # block is consumed by the measurement or control datapath.
+  - name: adc_debug_status
+    access: ro
+    source: input
+    description: >
+      ADC front-end liveness flags. Each bit is independently 2-FF synchronised
+      into the register-bank clock domain; they are status bits and are NOT
+      mutually coherent (no common capture instant).
+    fields:
+      - {name: pll_locked,   bits: 0, description: adc_frontend_ll PLLE2 locked}
+      - {name: idelay_ready, bits: 1, description: IDELAYCTRL RDY (tap calibration complete)}
+      - {name: adc_en,       bits: 2, description: enable-sequencer output feeding adc366x_top cfg_en_i}
+      - {name: adc_dv_level, bits: 3, description: adc366x_top adc_dv_o level (frame lane reads 8'hFF/8'h00)}
+      - {name: toggle_sync,  bits: 4, description: fabric-domain synchronised state of the word-clock CDC toggle}
+  - name: adc_valid_count
+    access: ro
+    source: input
+    description: >
+      Free-running 32-bit count of adc_valid pulses in the FABRIC domain. THE
+      key number: 0 = the deserializer never handed a word across the CDC;
+      incrementing at ~62.5e6/s = the front-end is alive and delivering samples.
+  - name: adc_raw_sample
+    access: ro
+    source: input
+    description: >
+      Most recent captured sample pair, {adc_b[15:0], adc_a[15:0]} — i.e.
+      [31:16] = channel B (y), [15:0] = channel A (x). Distinguishes "no words
+      arriving" from "words arriving but constant/garbage".
+  - name: adc_frame_debug
+    access: ro
+    source: input
+    description: >
+      Frame/alignment evidence derived from OUTSIDE the vendored adc366x_top
+      (which stays byte-identical). See INTERFACES.md §1 for what this does and
+      does not prove.
+    fields:
+      - {name: adc_a_or,      bits: [0, 15],  description: sticky bitwise-OR of every captured adc_a}
+      - {name: bitslip_cnt,   bits: [16, 18], description: synchronised cfg_bslip_o (adc366x_top barrel-shift search position)}
+      - {name: adc_a_changed, bits: 19,       description: sticky - a captured adc_a differed from the first one captured}
+      - {name: bitslip_churn, bits: [20, 27], description: saturating count of observed bitslip_cnt changes (searching vs settled)}
+      - {name: dv_rise_count, bits: [28, 31], description: saturating count of adc_dv_o rising edges (alignment-acquired events)}
