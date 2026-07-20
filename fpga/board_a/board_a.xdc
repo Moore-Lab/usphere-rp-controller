@@ -280,3 +280,24 @@ set_property IOSTANDARD LVCMOS33 [get_ports pll_lo_o]
 set_property PACKAGE_PIN V17 [get_ports clk_sel_o] ; # CLK_SEL  (driven Hi-Z)
 set_property PACKAGE_PIN U17 [get_ports pll_hi_o]  ; # PLL_HI
 set_property PACKAGE_PIN V15 [get_ports pll_lo_o]  ; # PLL_LO
+
+############################################################################
+# Forbid a global buffer on the 500 MHz ADDCLKIN net.
+#
+# Vivado auto-inserts a BUFG on PLL clock outputs. A 7-series BUFG has a MINIMUM
+# PERIOD of 2.155 ns (~464 MHz); ADDCLKIN is 500 MHz, so the clock the FPGA sends
+# the ADC was being driven through a buffer ~8% past its rated limit -- the only
+# pulse-width failure in the design:
+#     Min Period  BUFG/I  Required 2.155  Actual 2.000  Slack -0.155
+# The ADC cannot serialise anything without ADDCLKIN, and hardware shows exactly
+# that: with the PLL locked and adc_en asserted, bitslip_churn is frozen at 0 and
+# dv_level = 0 -- the word clock never starts, i.e. no DCO ever comes back.
+#
+# The RTL attribute (* CLOCK_BUFFER_TYPE = "NONE" *) on the receiving wire did NOT
+# work: the buffer is inserted INSIDE the vendored red_pitaya_pll_ll module
+# (u_adc_fe/i_pll/), so the attribute sat on the wrong side of the hierarchy. The
+# vendored file must stay byte-identical, so constrain the net from here instead.
+# VERIFY THIS APPLIED: grep the build log for 12-4739 / "No valid object" on this
+# line, and confirm pll_adc_dclk_BUFG_inst is absent from the routed design.
+############################################################################
+set_property CLOCK_BUFFER_TYPE NONE [get_nets -hierarchical -filter {NAME =~ *u_adc_fe/i_pll/clk_dclk}]
