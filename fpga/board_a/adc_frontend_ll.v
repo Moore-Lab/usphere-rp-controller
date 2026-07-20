@@ -128,7 +128,22 @@ module adc_frontend_ll #(
     wire dac_clk_in;
     IBUF i_clk (.I(dac_clk_i), .O(dac_clk_in));
 
-    wire pll_adc_dclk;    // 500 MHz -> ADDCLKIN (unbuffered, straight to OBUFDS)
+    // 500 MHz -> ADDCLKIN, driven STRAIGHT into the OBUFDS with NO global buffer.
+    //
+    // CLOCK_BUFFER_TYPE="NONE" is load-bearing, not decoration. Vivado inserts a BUFG on
+    // a PLL clock output by default, and it did exactly that here (pll_adc_dclk_BUFG_inst
+    // at BUFGCTRL_X0Y18) even though this comment already claimed the net was unbuffered.
+    // A 7-series BUFG has a MINIMUM PERIOD of 2.155 ns (~464 MHz); at 500 MHz the clock we
+    // send the ADC was being pushed through a buffer ~8% beyond its rated limit, reported
+    // as the only pulse-width failure in the design:
+    //     Min Period  BUFG/I  Required 2.155  Actual 2.000  Slack -0.155
+    // ADDCLKIN is the clock the ADC needs in order to serialise ANYTHING, so a degraded or
+    // dead clock there produces silent all-zero capture -- the same symptom as every other
+    // fault in this front-end. The reference drives OBUFDS directly off CLKOUT0 for this
+    // reason (red_pitaya_top_ll.sv:295). Do not remove this attribute, and do not "clean up"
+    // by adding a BUFG for consistency with the 125 MHz net below.
+    (* CLOCK_BUFFER_TYPE = "NONE" *)
+    wire pll_adc_dclk;
     wire pll_adc_clk;     // 125 MHz -45 deg  (system/parallel)
     wire pll_ser_clk;     // 250 MHz
     wire pll_dac_clk_1x, pll_dac_clk_1p, pll_pwm_clk;   // unused on Board A
