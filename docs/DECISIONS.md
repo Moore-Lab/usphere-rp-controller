@@ -380,3 +380,54 @@ value — my own error, written before the hardware investigation. The reviewer 
 and called the polarity fatal, reasoning from the working-silicon reference rather than from my
 instruction. Worth keeping: briefs carry the author's stale assumptions, so an authority the
 reviewer can check against (here, the vendor top) is worth more than the brief's own claims.
+
+### ROOT CAUSE of `meas_* == 0`: the bitstream does not set the PS clocks (2026-07-19)
+**The bug.** `IDELAYCTRL.REFCLK` was wired to `ps_0/FCLK_CLK1` with the block design requesting
+`PCW_FPGA1_PERIPHERAL_FREQMHZ {200}`. That request has **no effect at runtime**. On Zynq the PS FCLK
+frequencies are established by the **PS boot configuration** (FSBL / device tree); we hot-load our
+bitstream into an already-running RedPitaya Linux, so the live rates are whatever RedPitaya's boot
+set. Measured (`/sys/kernel/debug/clk/fclk*/clk_rate` on 192.168.8.137):
+
+| clock | measured | our assumption |
+|-------|----------|----------------|
+| fclk0 | 124999999 (125 MHz) | 125 MHz — correct, hence a working register bank |
+| fclk1 | **249999998 (250 MHz)** | we assumed 200 MHz and fed IDELAYCTRL from it |
+| fclk2 |  50000000 ( 50 MHz) | — |
+| fclk3 | **199999998 (200 MHz)** | what RedPitaya uses: `.REFCLK(fclk[3])`, red_pitaya_top_ll.sv:300 |
+
+**Why it produced exactly this symptom.** 250 MHz is outside IDELAYCTRL's valid REFCLK range, so RDY
+never asserts → the IDELAYE2 taps (parameterised `REFCLK_FREQUENCY = 200.0` inside `adc366x_top`)
+are never calibrated → the ISERDES samples at the wrong point → the frame lane never presents
+`8'hFF`/`8'h00` → the deserializer never qualifies a word → the ping-pong CDC toggle never flips →
+`adc_a`/`adc_b` hold their reset value of **exactly 0**, forever. Meanwhile `buffer_write_count`
+increments steadily (~20030/s) because the lock-in is faithfully integrating zeros. Every other
+hypothesis had checked out — ADC healthy, config persisting, cables good, pipeline running — because
+the failure was one clock the design never actually received.
+**Fix:** drive `idelay_refclk` from `FCLK_CLK3`. Treat every `PCW_*_FREQMHZ` as documentation only;
+the boot config is the authority and the design must MATCH the measured rates.
+
+**Generalisation worth keeping:** a Vivado constraint or BD property describes what the *tool* should
+assume, not what the *hardware* will do. `clk_fpga_1` was in the timing database at 5.000 ns while
+the silicon ran it at 4.000 ns, and nothing anywhere flagged the discrepancy. Anything the bitstream
+does not physically control — PS clock rates, external device configuration, board oscillators —
+must be **measured on the target** and the design reconciled to the measurement.
+
+### Four constraints that were silently doing nothing (2026-07-19)
+Found by reading the Vivado log rather than trusting `WNS ≥ 0`. All were CRITICAL WARNINGs that did
+not fail the build:
+1. `set_max_delay ... -to [get_cells ... *u_adc_fe/adc_?_reg[*]]` matched **nothing** — the
+   `adc_a`/`adc_b` capture registers are absorbed during optimisation (verified on the routed
+   checkpoint: 0 hits for that pattern, while `wc_buf?_reg` matched 64). The measurement CDC data bus
+   was therefore **unconstrained** while timing still reported WNS ≥ 0. Fixed by constraining to the
+   destination **clock** (`-to [get_clocks clk_fpga_0]`), the robust CDC idiom.
+2. `foreach` is **not supported in an .xdc** (Designutils 20-1307) — all 20 serial-lane
+   `set_input_delay` constraints were skipped in their entirety. Unrolled explicitly.
+3. `set_clock_groups -group [get_clocks ... clk_fpga_0/1]` reported "No clocks matched" during
+   synthesis (the BD's PS clocks do not exist that early), so the asynchronous groups have arguably
+   **never** applied — including in every earlier build whose timing we accepted.
+4. `IOB TRUE` on the ADC serial ports was rejected 14× (Place 30-722): those ports feed
+   IDELAYE2/ISERDESE2, not IOB flops. Removed there, kept on the DAC ports.
+
+**Lesson:** `WNS ≥ 0` is only as meaningful as the constraints that were actually applied. Grep the
+build log for 12-4739 / 20-1307 / "No clocks matched" and confirm exceptions with `report_exceptions`
+before treating a timing number as evidence.
