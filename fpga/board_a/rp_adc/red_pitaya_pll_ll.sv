@@ -3,6 +3,33 @@
 // STEMlab 65-16 TI ADC front-end.  Kept VERBATIM (see rp_adc/README note in
 // fpga/board_a/adc_frontend_ll.v) — do not refactor; upstream is the reference.
 //
+// *** ONE DELIBERATE DEVIATION FROM UPSTREAM — the only one in this directory. ***
+// A single synthesis attribute is added on the clk_dclk output port:
+//     (* CLOCK_BUFFER_TYPE = "NONE" *)
+// Nothing else is changed; the logic is byte-identical to upstream.
+//
+// WHY. clk_dclk is CLKOUT0 = 500 MHz and leaves the FPGA as ADDCLKIN, the clock the ADC
+// needs before it will serialise anything. Vivado auto-inserts a BUFG on PLL clock outputs
+// and did so here, but a 7-series BUFG has a MINIMUM PERIOD of 2.155 ns (~464 MHz), so the
+// buffer ran ~8% past its rated limit — the design's only pulse-width failure:
+//     Min Period  BUFG/I  Required 2.155  Actual 2.000  Slack -0.155
+// On hardware this shows as diagnostic case D: with pll_locked=1, idelay_ready=1 and
+// adc_en=1, bitslip_churn stays frozen at 0 and dv_level=0 — the word clock never starts,
+// i.e. no DCO ever comes back, i.e. the ADC is not being clocked.
+//
+// WHY IT IS HERE AND NOT IN OUR OWN CODE. Two less invasive attempts BOTH failed silently:
+//   1. (* CLOCK_BUFFER_TYPE = "NONE" *) on the receiving wire in adc_frontend_ll.v — the
+//      buffer is inserted INSIDE this module, so the attribute was on the wrong side of the
+//      hierarchy boundary and had no effect.
+//   2. set_property CLOCK_BUFFER_TYPE NONE on the net in board_a.xdc — applied nothing, with
+//      no warning; pll_adc_dclk_BUFG_inst survived and the design was bit-identical.
+// Neither failure was announced by the tool, so both were caught only by re-checking the
+// implemented design. The attribute has to sit on the port in the module that drives it.
+//
+// If this file is ever re-vendored from upstream, THIS ATTRIBUTE MUST BE RE-APPLIED or the
+// ADC silently stops capturing. Upstream drives OBUFDS straight off CLKOUT0
+// (red_pitaya_top_ll.sv:295), which is the same intent expressed structurally.
+//
 /**
  * @brief Red Pitaya PLL module.
  *
@@ -20,7 +47,8 @@ module red_pitaya_pll_ll (
   input  logic clk       ,  // clock
   input  logic rstn      ,  // reset - active low
   // output clocks
-  output logic clk_dclk  ,  // ADC DCO clock
+  (* CLOCK_BUFFER_TYPE = "NONE" *)          // DEVIATION from upstream — see header
+  output logic clk_dclk  ,  // ADC DCO clock (500 MHz -> ADDCLKIN; must NOT get a BUFG)
   output logic clk_adc   ,  // ADC clock - system
   output logic clk_dac_1x,  // DAC clock
   output logic clk_dac_1p,  // DAC clock - 90 phase
