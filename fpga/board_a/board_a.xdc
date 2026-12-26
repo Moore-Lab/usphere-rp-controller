@@ -230,24 +230,33 @@ set_property PACKAGE_PIN T19 [get_ports {dac_datb_o[13]}] ; # DDB13
 
 ############################################################################
 # DAISY / S1-S2 multi-board trigger sync — Board A is the SLAVE.
-# sync_io ports daisy_p_i/n_i receive Board B's gate boundary; daisy_p_o/n_o
-# is the (idle on slave) output pair. Real DAISY pins, DIFF_SSTL18_I:
-#   DAISY_IO0 out pair : V6(p) / W6(n)
-#   DAISY_IO2 in  pair : T5(p) / U5(n)
+# Two-pair [1:0] buses per the Z20_ll reference (constraints/red_pitaya.xdc):
+# the 65-16 TI Daisy_IO exposes TWO TX pairs + TWO RX pairs, so sync_io and the
+# top present daisy_p/n_o[1:0] and daisy_p/n_i[1:0]. Pair [0] is the active
+# trigger pair — the slave recovers Board B's gate boundary on RX pair [0]
+# (DAISY_IO2); pair [1] is the reserved daisy-clock pair (TX idled by sync_io,
+# RX unused). Real DAISY pins, DIFF_SSTL18_I:
+#   daisy_p_o[0]/n_o[0]  V6 / W6   DAISY_IO0  TX0 (idle on slave)
+#   daisy_p_o[1]/n_o[1]  U7 / V7   DAISY_IO1  TX1 (reserved — idled)
+#   daisy_p_i[0]/n_i[0]  T5 / U5   DAISY_IO2  RX0 (trigger — active)
+#   daisy_p_i[1]/n_i[1]  T9 / U10  DAISY_IO3  RX1 (reserved)
 ############################################################################
-set_property PACKAGE_PIN V6 [get_ports daisy_p_o]
-set_property PACKAGE_PIN W6 [get_ports daisy_n_o]
-set_property PACKAGE_PIN T5 [get_ports daisy_p_i]
-set_property PACKAGE_PIN U5 [get_ports daisy_n_i]
-set_property IOSTANDARD DIFF_SSTL18_I [get_ports daisy_p_o]
-set_property IOSTANDARD DIFF_SSTL18_I [get_ports daisy_n_o]
-set_property IOSTANDARD DIFF_SSTL18_I [get_ports daisy_p_i]
-set_property IOSTANDARD DIFF_SSTL18_I [get_ports daisy_n_i]
+set_property PACKAGE_PIN V6  [get_ports {daisy_p_o[0]}]
+set_property PACKAGE_PIN W6  [get_ports {daisy_n_o[0]}]
+set_property PACKAGE_PIN U7  [get_ports {daisy_p_o[1]}]
+set_property PACKAGE_PIN V7  [get_ports {daisy_n_o[1]}]
+set_property PACKAGE_PIN T5  [get_ports {daisy_p_i[0]}]
+set_property PACKAGE_PIN U5  [get_ports {daisy_n_i[0]}]
+set_property PACKAGE_PIN T9  [get_ports {daisy_p_i[1]}]
+set_property PACKAGE_PIN U10 [get_ports {daisy_n_i[1]}]
+set_property IOSTANDARD DIFF_SSTL18_I [get_ports {daisy_p_o[*] daisy_n_o[*] daisy_p_i[*] daisy_n_i[*]}]
 
 # DAISY-IN is asynchronous to the local fabric clock (driven by Board B's
 # free-running gate). sync_io's 2-FF ASYNC_REG synchroniser handles the CDC;
-# tell timing not to try to time the cross-clock input path.
-set_false_path -from [get_ports daisy_p_i] -to [all_clocks]
+# tell timing not to try to time the cross-clock input path. Both RX pairs are
+# covered ([1] is reserved but constrained so the wildcard stays legal).
+set_false_path -from [get_ports {daisy_p_i[*]}] -to [all_clocks]
+set_false_path -from [get_ports {daisy_n_i[*]}] -to [all_clocks]
 
 ############################################################################
 # Status LEDs — real LED pins, LVCMOS33

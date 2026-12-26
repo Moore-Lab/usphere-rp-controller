@@ -89,10 +89,14 @@ module board_b_top (
     input  wire         dac_clk_i,     // FPGA-DAC clock pin (strobe phasing: GATE)
 
     // --- DAISY / SATA multi-board sync (Board B = MASTER out) ---
-    output wire         daisy_p_o,
-    output wire         daisy_n_o,
-    input  wire         daisy_p_i,
-    input  wire         daisy_n_i,
+    // Two-pair [1:0] buses per the Z20_ll convention (constraints/red_pitaya.xdc)
+    // and board_b.xdc, which pins both pairs. sync_io presents [1:0] ports, so the
+    // top must too. Pair [0] is the active trigger pair (MASTER drives TX[0]); pair
+    // [1] is the reserved daisy-clock pair (TX idled by sync_io, RX unused).
+    output wire [1:0]   daisy_p_o,
+    output wire [1:0]   daisy_n_o,
+    input  wire [1:0]   daisy_p_i,
+    input  wire [1:0]   daisy_n_i,
 
     output wire         out_sync_o,    // master gate strobe (scope sync, Y16)
     output wire         adc_valid_o,   // 62.5 MS/s ADC valid strobe (debug probe)

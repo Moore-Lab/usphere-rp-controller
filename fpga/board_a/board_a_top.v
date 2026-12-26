@@ -143,10 +143,15 @@ module board_a_top #(
     // from the fabric internally; nothing is forwarded on that pin.
 
     // --- DAISY / S1-S2 sync pair (sync_io; SLAVE receives Board B's gate boundary) ---
-    output wire                          daisy_p_o,
-    output wire                          daisy_n_o,
-    input  wire                          daisy_p_i,
-    input  wire                          daisy_n_i,
+    // Two-pair buses per the Z20_ll convention (constraints/red_pitaya.xdc): the
+    // 65-16 TI Daisy_IO exposes TWO TX pairs + TWO RX pairs, so sync_io presents
+    // [1:0] ports and the top must too. Pair index [0] is the active trigger pair
+    // (DAISY_IO0 out / DAISY_IO2 in); pair [1] is the reserved daisy-clock pair
+    // (TX idled by sync_io, RX unused). SLAVE recovers the gate boundary on RX[0].
+    output wire [1:0]                    daisy_p_o,
+    output wire [1:0]                    daisy_n_o,
+    input  wire [1:0]                    daisy_p_i,
+    input  wire [1:0]                    daisy_n_i,
 
     // --- status LEDs ---
     output wire [7:0]                    led_o,
