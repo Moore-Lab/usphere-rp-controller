@@ -470,13 +470,13 @@ The Board A worst intra-fabric path (125 MHz group) is inside the framework PID:
 `pid_controller.v` hop `i_increment_s2_reg -> integrator_state_reg` — a 32-bit integrator add
 followed by the anti-windup clamp compares + mux (16 logic levels: 13 CARRY4 + LUT2/3/6). It measures
 ~7.9 ns against the 8.000 ns period and closed only by placement luck across three no-RTL-change builds
-(+0.292, -0.066, then phys_opt-dependent). Not a hard failure — a **margin** problem that will bite
+(+0.292, −0.066, then phys_opt-dependent). Not a hard failure — a **margin** problem that will bite
 once Board B, the spin lane, or the two-board MIMO work adds utilisation. `phys_opt_design` in
 `fpga/board_a/create_project.tcl` is the current stopgap, but closing only via physical optimisation
 means no real headroom.
 
 - **Multicycle REJECTED (again).** It *looks* like a multicycle candidate — the PID only updates on a
-  new measurement (~10-20 kHz) — but `pid_controller.v` launches `i_increment_s2` on `valid_s1` and
+  new measurement (~10–20 kHz) — but `pid_controller.v` launches `i_increment_s2` on `valid_s1` and
   captures `integrator_state` on `valid_s2`, the very next clock. The data genuinely spans one period;
   a `set_multicycle_path` would assert a falsehood and corrupt the integrator on hardware. (Same call
   as the lock-in path — the fix is to pipeline, not to relax the constraint.)
@@ -488,11 +488,11 @@ means no real headroom.
   trace is unchanged (converged 1000/1000/999, saturation + anti-windup pass). check_all green
   (codegen in sync, host/regspec pytest, 16/16 sims incl. `tb_lane_closed_loop`).
 - **Loop-latency budget.** PID output now lands **4** fabric clocks after `update_pulse` instead of 3
-  (+1 x 8 ns = +8 ns). The CoM loop updates once per gate (~10 kSa/s -> one update per >1.25M fabric
-  clocks) against a ~100 Hz control bandwidth, so +8 ns is ~1e-6 of the update period — negligible.
+  (+1 × 8 ns = +8 ns). The CoM loop updates once per gate (~10 kSa/s → one update per >1.25M fabric
+  clocks) against a ~100 Hz control bandwidth, so +8 ns is ~10⁻⁶ of the update period — negligible.
   **Not a contract change:** INTERFACES.md pins only the PID register values (`pid_output`,
-  `pid_status`), which are unchanged; no section ties the PID pipeline depth. The framework already
-  treats PID latency as non-contractual (the earlier 1->3-stage split).
+  `pid_status`), which are unchanged; no §ties the PID pipeline depth. The framework already treats
+  PID latency as non-contractual (the earlier 1→3-stage split).
 - **Gated — sim only, no Vivado run here.** Hand off for human review + the timing-closure build
-  (confirm WNS >= 0, ideally with `phys_opt` *off* to prove the headroom is now real, not luck), then
+  (confirm WNS ≥ 0, ideally with `phys_opt` *off* to prove the headroom is now real, not luck), then
   the upstream PR to Moore-Lab/red-pitiya-feedback-controller — same as the lock-in pipe PR.

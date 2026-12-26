@@ -4,6 +4,7 @@ fpga/**/vivado/
 *.log
 *.str
 .Xil/
+dfx_runtime.txt
 *.bit
 *.bin
 *.ltx
