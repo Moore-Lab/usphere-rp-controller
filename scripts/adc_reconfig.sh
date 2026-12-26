@@ -17,8 +17,19 @@
 set -e
 BIN=${1:-/tmp/board_a.bin}
 
-echo "== 1/3  restore RedPitaya v0.94 overlay (brings back the ADC SPI master)"
-/opt/redpitaya/sbin/mkoverlay.sh v0.94
+echo "== 1/3  restore RedPitaya's v0.94 bitstream (brings back the ADC SPI master)"
+# NOT mkoverlay.sh: once the boot-time device-tree overlay is applied, fpgautil -o fails with
+# "Overlay already exists in the live tree". The overlay only supplies the device-tree nodes, which
+# are already live, so load the same bitstream straight through the FPGA manager instead.
+MODEL=$(/opt/redpitaya/bin/profiles -f)          # 65-16 TI reports z20_125_ll
+RP094=/opt/redpitaya/fpga/$MODEL/v0.94/fpga.bit.bin
+[ -f "$RP094" ] || { echo "missing $RP094"; exit 1; }
+mkdir -p /lib/firmware
+cp "$RP094" /lib/firmware/rp094.bin
+echo 0 > /sys/class/fpga_manager/fpga0/flags
+echo rp094.bin > /sys/class/fpga_manager/fpga0/firmware
+sleep 1
+echo "   fpga0 state: $(cat /sys/class/fpga_manager/fpga0/state)"
 
 echo "== 2/3  configure the ADC (ADC3663-65.xml: reset, 2-wire/16-bit, FCLK DIV, bit mapper)"
 /opt/redpitaya/bin/rp_power_on -C2
